@@ -1,20 +1,20 @@
 export type Language = 'ar' | 'en';
 export type EngineMode = 'local' | 'gemini';
+export type CutoutMode = 'auto' | 'no-cutout';
 export type AspectRatioKey = '1:1' | '9:16' | '4:5';
 
-export type ProductCategory =
-  | 'auto'
-  | 'footwear'
-  | 'perfume'
-  | 'cosmetics'
-  | 'electronics'
-  | 'fashion';
-
-export type ShowcaseLayout = 'hero' | 'bento' | 'loupe';
+export type ShowcaseLayout =
+  | 'bento'
+  | 'split-editorial'
+  | 'loupe'
+  | 'triptych'
+  | 'hero'
+  | 'minimal-catalog';
 
 export type PresetId =
   | 'podium-daylight'
   | 'slate-gold-led'
+  | 'botanical-organic'
   | 'neon-reflection'
   | 'water-splash'
   | 'urban-lifestyle'
@@ -29,6 +29,16 @@ export interface StudioPreset {
   tagAr: string;
   tagEn: string;
   swatchColors: [string, string, string];
+}
+
+export interface ShowcaseLayoutSpec {
+  id: ShowcaseLayout;
+  titleAr: string;
+  titleEn: string;
+  descAr: string;
+  descEn: string;
+  badgeAr: string;
+  badgeEn: string;
 }
 
 export interface AspectRatioSpec {

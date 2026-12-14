@@ -5,18 +5,23 @@ import {
   AlertCircle,
   Camera,
   Check,
+  Columns,
   Cpu,
   Download,
+  Frame,
   Globe,
   KeyRound,
   Layers,
   LayoutGrid,
   RefreshCw,
   ScanSearch,
+  Scissors,
   Share2,
   ShieldCheck,
   Sparkles,
+  Square,
   Store,
+  Tag,
   Upload,
   Wand2,
 } from 'lucide-react';
@@ -27,7 +32,7 @@ import { runHybridStudioPipeline } from '@/lib/ai-engine';
 import { normalizeUploadFileForBrowser } from '@/lib/heic-converter';
 import {
   ASPECT_RATIOS,
-  PRODUCT_CATEGORIES,
+  PRODUCT_INSPIRATION_CHIPS,
   SHOWCASE_LAYOUTS,
   STUDIO_PRESETS,
   UI_COPY,
@@ -35,11 +40,11 @@ import {
 import {
   AspectRatioKey,
   BrandConfig,
+  CutoutMode,
   EngineMode,
   Language,
   PresetId,
   ProcessingProgress,
-  ProductCategory,
   ShowcaseLayout,
   StudioRenderResult,
 } from '@/types/studio';
@@ -61,6 +66,7 @@ const DEFAULT_BRAND: BrandConfig = {
 export default function StudioWorkspace() {
   const [lang, setLang] = useState<Language>('ar');
   const [engineMode, setEngineMode] = useState<EngineMode>('local');
+  const [cutoutMode, setCutoutMode] = useState<CutoutMode>('auto');
   const [geminiApiKey, setGeminiApiKey] = useState<string>('');
   const [brand, setBrand] = useState<BrandConfig>(DEFAULT_BRAND);
 
@@ -69,7 +75,7 @@ export default function StudioWorkspace() {
     null
   );
 
-  const [category, setCategory] = useState<ProductCategory>('footwear');
+  const [productLabel, setProductLabel] = useState<string>('');
   const [layout, setLayout] = useState<ShowcaseLayout>('bento');
   const [aspectRatio, setAspectRatio] = useState<AspectRatioKey>('1:1');
   const [presetId, setPresetId] = useState<PresetId>('podium-daylight');
@@ -195,14 +201,24 @@ export default function StudioWorkspace() {
       overrideLayout?: ShowcaseLayout;
       overridePreset?: PresetId;
       overrideEngine?: EngineMode;
+      overrideCutoutMode?: CutoutMode;
     }) => {
       const activeLayout = options?.overrideLayout ?? layout;
       const activePreset = options?.overridePreset ?? presetId;
       const activeEngine = options?.overrideEngine ?? engineMode;
+      const activeCutoutMode = options?.overrideCutoutMode ?? cutoutMode;
+      const effectiveCachedCutout =
+        options?.overrideCutoutMode && options.overrideCutoutMode !== cutoutMode
+          ? null
+          : cachedCutoutDataUrl;
 
       if (options?.overrideLayout) setLayout(options.overrideLayout);
       if (options?.overridePreset) setPresetId(options.overridePreset);
       if (options?.overrideEngine) setEngineMode(options.overrideEngine);
+      if (options?.overrideCutoutMode) {
+        setCutoutMode(options.overrideCutoutMode);
+        setCachedCutoutDataUrl(null);
+      }
 
       setErrorMsg(null);
 
@@ -233,12 +249,13 @@ export default function StudioWorkspace() {
       try {
         const rendered = await runHybridStudioPipeline({
           sourceDataUrl,
-          cachedCutoutDataUrl,
+          cachedCutoutDataUrl: effectiveCachedCutout,
           engineMode: activeEngine,
+          cutoutMode: activeCutoutMode,
           geminiApiKey,
           presetId: activePreset,
           layout: activeLayout,
-          category,
+          productLabel,
           badgeText,
           customPrompt,
           aspectRatio,
@@ -277,16 +294,17 @@ export default function StudioWorkspace() {
       badgeText,
       brand,
       cachedCutoutDataUrl,
-      category,
       copy.errorNoApiKey,
       copy.errorNoCustomPrompt,
       copy.errorNoImage,
       customPrompt,
+      cutoutMode,
       engineMode,
       geminiApiKey,
       lang,
       layout,
       presetId,
+      productLabel,
       sourceDataUrl,
     ]
   );
@@ -373,6 +391,23 @@ export default function StudioWorkspace() {
       // Fallback to download
     }
     handleDownload();
+  };
+
+  const renderLayoutIcon = (id: ShowcaseLayout) => {
+    switch (id) {
+      case 'bento':
+        return <LayoutGrid className="h-4 w-4 text-champagne-400" />;
+      case 'split-editorial':
+        return <Columns className="h-4 w-4 text-champagne-400" />;
+      case 'loupe':
+        return <ScanSearch className="h-4 w-4 text-champagne-400" />;
+      case 'triptych':
+        return <Layers className="h-4 w-4 text-champagne-400" />;
+      case 'minimal-catalog':
+        return <Square className="h-4 w-4 text-champagne-400" />;
+      default:
+        return <Sparkles className="h-4 w-4 text-champagne-400" />;
+    }
   };
 
   const progressText =
@@ -610,6 +645,43 @@ export default function StudioWorkspace() {
                 className="max-h-[250px] w-auto max-w-full rounded-xl object-contain"
               />
             </div>
+
+            {engineMode === 'local' && (
+              <div className="grid grid-cols-2 gap-2 rounded-xl border border-ivory-100/10 bg-obsidian-950/90 p-1">
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => {
+                    setCutoutMode('auto');
+                    setCachedCutoutDataUrl(null);
+                  }}
+                  className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-lg text-[11px] font-bold transition ${
+                    cutoutMode === 'auto'
+                      ? 'bg-champagne-500/20 text-champagne-300'
+                      : 'text-ivory-400 hover:text-ivory-200'
+                  }`}
+                >
+                  <Scissors className="h-3.5 w-3.5" />
+                  {copy.cutoutAutoLabel}
+                </button>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => {
+                    setCutoutMode('no-cutout');
+                    setCachedCutoutDataUrl(null);
+                  }}
+                  className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-lg text-[11px] font-bold transition ${
+                    cutoutMode === 'no-cutout'
+                      ? 'bg-champagne-500/20 text-champagne-300'
+                      : 'text-ivory-400 hover:text-ivory-200'
+                  }`}
+                >
+                  <Frame className="h-3.5 w-3.5" />
+                  {copy.cutoutNoneLabel}
+                </button>
+              </div>
+            )}
           </div>
         )}
 
@@ -620,42 +692,55 @@ export default function StudioWorkspace() {
           </div>
         )}
 
-        {/* Step 1: Product Category & Modern Showcase Layout */}
         <div className="mt-5">
           <h2 className="font-heading mb-2.5 text-xs font-bold tracking-wide text-ivory-200 sm:text-sm">
-            {copy.stepCategoryTitle}
+            {copy.stepLayoutTitle}
           </h2>
 
-          <div className="flex gap-1.5 overflow-x-auto pb-1.5">
-            {PRODUCT_CATEGORIES.map((cat) => {
-              const active = category === cat.id;
-              return (
-                <button
-                  key={cat.id}
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() => setCategory(cat.id)}
-                  className={`shrink-0 rounded-full border px-3 py-1.5 text-xs font-bold transition ${
-                    active
-                      ? 'border-champagne-400 bg-champagne-500/20 text-champagne-300'
-                      : 'border-ivory-100/10 bg-obsidian-850 text-ivory-300 hover:border-champagne-500/30'
-                  }`}
-                >
-                  {lang === 'ar' ? cat.labelAr : cat.labelEn}
-                </button>
-              );
-            })}
+          <div className="space-y-2">
+            <div className="relative flex items-center">
+              <Tag className="pointer-events-none absolute start-3 h-4 w-4 text-champagne-400" />
+              <input
+                type="text"
+                value={productLabel}
+                disabled={isBusy}
+                onChange={(e) => setProductLabel(e.target.value)}
+                placeholder={copy.productLabelPlaceholder}
+                className="h-10 w-full rounded-xl border border-ivory-100/10 bg-obsidian-950 pe-3 ps-9 text-xs text-ivory-100 placeholder:text-ivory-400/50 focus:border-champagne-400 focus:outline-none"
+              />
+            </div>
+
+            <div className="flex gap-1.5 overflow-x-auto pb-1">
+              {PRODUCT_INSPIRATION_CHIPS.map((chip) => {
+                const label = lang === 'ar' ? chip.labelAr : chip.labelEn;
+                const active = productLabel === label;
+                return (
+                  <button
+                    key={chip.labelEn}
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => {
+                      setProductLabel(active ? '' : label);
+                      if (!badgeText.trim() && !active) {
+                        setBadgeText(lang === 'ar' ? chip.badgeAr : chip.badgeEn);
+                      }
+                    }}
+                    className={`shrink-0 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition ${
+                      active
+                        ? 'border-champagne-400 bg-champagne-500/20 text-champagne-300'
+                        : 'border-ivory-100/10 bg-obsidian-850/90 text-ivory-400 hover:border-champagne-500/35 hover:text-ivory-200'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
-          <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
             {SHOWCASE_LAYOUTS.map((item) => {
               const active = layout === item.id;
-              const Icon =
-                item.id === 'bento'
-                  ? LayoutGrid
-                  : item.id === 'loupe'
-                    ? ScanSearch
-                    : Sparkles;
               return (
                 <button
                   key={item.id}
@@ -668,8 +753,8 @@ export default function StudioWorkspace() {
                       : 'border-ivory-100/10 bg-obsidian-850/80 hover:border-champagne-500/35'
                   }`}
                 >
-                  <div className="flex w-full items-center justify-between">
-                    <Icon className="h-4 w-4 text-champagne-400" />
+                  <div className="flex w-full items-center justify-between gap-1">
+                    {renderLayoutIcon(item.id)}
                     <span className="rounded-md bg-obsidian-950/90 px-1.5 py-0.5 text-[9px] font-semibold text-champagne-300">
                       {lang === 'ar' ? item.badgeAr : item.badgeEn}
                     </span>
@@ -685,7 +770,9 @@ export default function StudioWorkspace() {
             })}
           </div>
 
-          {(layout === 'bento' || layout === 'loupe') && (
+          {(layout === 'bento' ||
+            layout === 'loupe' ||
+            layout === 'split-editorial') && (
             <div className="mt-2.5">
               <div className="relative flex items-center">
                 <ShieldCheck className="pointer-events-none absolute start-3 h-4 w-4 text-champagne-400" />
@@ -702,7 +789,6 @@ export default function StudioWorkspace() {
           )}
         </div>
 
-        {/* Step 2: Aspect Ratio */}
         <div className="mt-5">
           <div className="mb-2.5 flex items-center justify-between">
             <h2 className="font-heading text-xs font-bold tracking-wide text-ivory-200 sm:text-sm">
@@ -741,7 +827,6 @@ export default function StudioWorkspace() {
           </div>
         </div>
 
-        {/* Step 3: Scene Presets */}
         <div className="mt-5">
           <h2 className="font-heading mb-2.5 text-xs font-bold tracking-wide text-ivory-200 sm:text-sm">
             {copy.stepPresetTitle}
@@ -860,12 +945,11 @@ export default function StudioWorkspace() {
             />
           )}
 
-          {/* One-Tap Quick Style & Layout Switcher */}
           <div className="mt-4 rounded-2xl border border-ivory-100/10 bg-obsidian-950/80 p-2.5">
             <p className="mb-2 text-[11px] font-semibold text-ivory-300">
               {lang === 'ar'
-                ? 'جرّب إخراجاً مختلفاً بضغطة واحدة:'
-                : 'Try another layout or scene in one tap:'}
+                ? 'جرّب نمط عرض مختلف لنفس المنتج بضغطة واحدة:'
+                : 'Try another layout for this product in one tap:'}
             </p>
             <div className="flex flex-wrap gap-1.5">
               {SHOWCASE_LAYOUTS.map((l) => (
@@ -883,30 +967,9 @@ export default function StudioWorkspace() {
                   {lang === 'ar' ? l.titleAr : l.titleEn}
                 </button>
               ))}
-              <button
-                type="button"
-                disabled={isBusy}
-                onClick={() =>
-                  executeStudioRender({ overridePreset: 'slate-gold-led' })
-                }
-                className="rounded-xl border border-ivory-100/10 bg-obsidian-850 px-2.5 py-1.5 text-[11px] font-semibold text-ivory-200 transition hover:border-champagne-500/40"
-              >
-                {lang === 'ar' ? 'LED ذهبي' : 'Gold LED'}
-              </button>
-              <button
-                type="button"
-                disabled={isBusy}
-                onClick={() =>
-                  executeStudioRender({ overridePreset: 'water-splash' })
-                }
-                className="rounded-xl border border-ivory-100/10 bg-obsidian-850 px-2.5 py-1.5 text-[11px] font-semibold text-ivory-200 transition hover:border-champagne-500/40"
-              >
-                {lang === 'ar' ? 'رذاذ الماء' : 'Water Splash'}
-              </button>
             </div>
           </div>
 
-          {/* Session Lookbook Strip */}
           {historyItems.length > 1 && (
             <div className="mt-3.5">
               <p className="mb-2 text-[11px] font-semibold text-ivory-400">
