@@ -13,12 +13,37 @@ interface BoundingBox {
   height: number;
 }
 
-export function loadImageElement(src: string): Promise<HTMLImageElement> {
+export async function loadImageElement(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
-    img.crossOrigin = 'anonymous';
+    if (!src.startsWith('data:') && !src.startsWith('blob:')) {
+      img.crossOrigin = 'anonymous';
+    }
     img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('Failed to decode image source.'));
+    img.onerror = async () => {
+      try {
+        const res = await fetch(src);
+        const blob = await res.blob();
+        const bitmap = await createImageBitmap(blob);
+        const canvas = document.createElement('canvas');
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Failed to decode image source.'));
+          return;
+        }
+        ctx.drawImage(bitmap, 0, 0);
+        bitmap.close();
+        const fallbackImg = new Image();
+        fallbackImg.onload = () => resolve(fallbackImg);
+        fallbackImg.onerror = () =>
+          reject(new Error('صيغة الصورة غير مدعومة (جرّب JPG أو PNG أو لقطة شاشة).'));
+        fallbackImg.src = canvas.toDataURL('image/png');
+      } catch {
+        reject(new Error('صيغة الصورة غير مدعومة (جرّب JPG أو PNG أو لقطة شاشة).'));
+      }
+    };
     img.src = src;
   });
 }
