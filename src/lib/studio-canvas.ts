@@ -1,104 +1,48 @@
-import { ASPECT_RATIOS } from '@/lib/i18n';
+import { ASPECT_RATIOS, PRODUCT_CATEGORIES } from '@/lib/i18n';
 import {
   AspectRatioKey,
   BrandConfig,
   Language,
   PresetId,
+  ProductCategory,
+  ShowcaseLayout,
 } from '@/types/studio';
 
-interface BoundingBox {
+export function loadImageElement(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('Failed to load image element.'));
+    img.src = src;
+  });
+}
+
+interface TrimBounds {
   x: number;
   y: number;
-  width: number;
-  height: number;
+  w: number;
+  h: number;
 }
 
-async function decodeBlobViaCanvas(blob: Blob): Promise<HTMLImageElement> {
-  if (typeof createImageBitmap === 'function') {
-    const bitmap = await createImageBitmap(blob);
-    try {
-      const canvas = document.createElement('canvas');
-      canvas.width = bitmap.width;
-      canvas.height = bitmap.height;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        throw new Error('Failed to get 2D context for bitmap.');
-      }
-      ctx.drawImage(bitmap, 0, 0);
-      const pngDataUrl = canvas.toDataURL('image/png');
-      return await new Promise<HTMLImageElement>((resolve, reject) => {
-        const outImg = new Image();
-        outImg.onload = () => resolve(outImg);
-        outImg.onerror = () => reject(new Error('Failed to load converted PNG.'));
-        outImg.src = pngDataUrl;
-      });
-    } finally {
-      bitmap.close();
-    }
-  }
-
-  const objectUrl = URL.createObjectURL(blob);
-  try {
-    return await new Promise<HTMLImageElement>((resolve, reject) => {
-      const outImg = new Image();
-      outImg.onload = () => resolve(outImg);
-      outImg.onerror = () => reject(new Error('Failed to load object URL image.'));
-      outImg.src = objectUrl;
-    });
-  } finally {
-    URL.revokeObjectURL(objectUrl);
-  }
-}
-
-export async function loadImageElement(src: string): Promise<HTMLImageElement> {
-  try {
-    return await new Promise<HTMLImageElement>((resolve, reject) => {
-      const img = new Image();
-      if (!src.startsWith('data:') && !src.startsWith('blob:')) {
-        img.crossOrigin = 'anonymous';
-      }
-      img.onload = () => resolve(img);
-      img.onerror = () => reject(new Error('Primary image decode failed.'));
-      img.src = src;
-    });
-  } catch {
-    try {
-      const res = await fetch(src);
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
-      }
-      const blob = await res.blob();
-      return await decodeBlobViaCanvas(blob);
-    } catch {
-      throw new Error(
-        'صيغة الصورة غير مدعومة في المتصفح (جرّب صورة JPG أو PNG أو لقطة شاشة).'
-      );
-    }
-  }
-}
-
-function getOpaqueBoundingBox(
-  canvas: HTMLCanvasElement,
-  alphaThreshold = 20
-): BoundingBox {
+function getTrimmedBounds(canvas: HTMLCanvasElement): TrimBounds {
+  const w = canvas.width;
+  const h = canvas.height;
   const ctx = canvas.getContext('2d');
-  if (!ctx) {
-    return { x: 0, y: 0, width: canvas.width, height: canvas.height };
+  if (!ctx || w <= 2 || h <= 2) {
+    return { x: 0, y: 0, w: Math.max(1, w), h: Math.max(1, h) };
   }
 
-  const { width, height } = canvas;
-  const imageData = ctx.getImageData(0, 0, width, height).data;
-
-  let minX = width;
-  let minY = height;
+  const data = ctx.getImageData(0, 0, w, h).data;
+  let minX = w;
+  let minY = h;
   let maxX = -1;
   let maxY = -1;
 
-  for (let y = 0; y < height; y++) {
-    const rowOffset = y * width * 4;
-    for (let x = 0; x < width; x++) {
-      const alpha = imageData[rowOffset + x * 4 + 3];
-      if (alpha > alphaThreshold) {
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const alpha = data[(y * w + x) * 4 + 3];
+      if (alpha > 28) {
         if (x < minX) minX = x;
         if (x > maxX) maxX = x;
         if (y < minY) minY = y;
@@ -107,500 +51,526 @@ function getOpaqueBoundingBox(
     }
   }
 
-  if (maxX < minX || maxY < minY) {
-    return { x: 0, y: 0, width, height };
+  if (maxX <= minX || maxY <= minY) {
+    return { x: 0, y: 0, w, h };
   }
 
-  const padX = Math.round((maxX - minX) * 0.02);
-  const padY = Math.round((maxY - minY) * 0.02);
-  const safeX = Math.max(0, minX - padX);
-  const safeY = Math.max(0, minY - padY);
-  const safeW = Math.min(width - safeX, maxX - minX + 1 + padX * 2);
-  const safeH = Math.min(height - safeY, maxY - minY + 1 + padY * 2);
+  const padX = Math.round((maxX - minX) * 0.03);
+  const padY = Math.round((maxY - minY) * 0.03);
+  const fx = Math.max(0, minX - padX);
+  const fy = Math.max(0, minY - padY);
+  const fw = Math.min(w - fx, maxX - minX + 1 + padX * 2);
+  const fh = Math.min(h - fy, maxY - minY + 1 + padY * 2);
 
-  return {
-    x: safeX,
-    y: safeY,
-    width: Math.max(1, safeW),
-    height: Math.max(1, safeH),
-  };
+  return { x: fx, y: fy, w: Math.max(1, fw), h: Math.max(1, fh) };
 }
 
-function resolveCustomPalette(customPrompt: string): {
-  topBg: string;
-  bottomBg: string;
-  surface: string;
-  accent: string;
-} {
-  const text = customPrompt.toLowerCase();
-  if (
-    text.includes('sea') ||
-    text.includes('water') ||
-    text.includes('ocean') ||
-    text.includes('بحر') ||
-    text.includes('ماء') ||
-    text.includes('أزرق')
-  ) {
-    return {
-      topBg: '#0C1E2C',
-      bottomBg: '#163547',
-      surface: '#1D465C',
-      accent: '#7CD4E8',
-    };
+function createTrimmedCutout(source: HTMLCanvasElement): HTMLCanvasElement {
+  const b = getTrimmedBounds(source);
+  const out = document.createElement('canvas');
+  out.width = b.w;
+  out.height = b.h;
+  const ctx = out.getContext('2d');
+  if (ctx) {
+    ctx.drawImage(source, b.x, b.y, b.w, b.h, 0, 0, b.w, b.h);
   }
-  if (
-    text.includes('rose') ||
-    text.includes('pink') ||
-    text.includes('floral') ||
-    text.includes('ورد') ||
-    text.includes('زهري')
-  ) {
-    return {
-      topBg: '#26171D',
-      bottomBg: '#3D252E',
-      surface: '#543540',
-      accent: '#F0B6C5',
-    };
-  }
-  if (
-    text.includes('desert') ||
-    text.includes('sand') ||
-    text.includes('gold') ||
-    text.includes('رمال') ||
-    text.includes('صحراء') ||
-    text.includes('ذهب')
-  ) {
-    return {
-      topBg: '#2A1F14',
-      bottomBg: '#573F26',
-      surface: '#7A5936',
-      accent: '#E9C46A',
-    };
-  }
-  if (
-    text.includes('green') ||
-    text.includes('forest') ||
-    text.includes('nature') ||
-    text.includes('أخضر') ||
-    text.includes('طبيعة') ||
-    text.includes('شجر')
-  ) {
-    return {
-      topBg: '#121E17',
-      bottomBg: '#223629',
-      surface: '#2F4A38',
-      accent: '#A9C98E',
-    };
-  }
-  return {
-    topBg: '#16141C',
-    bottomBg: '#272230',
-    surface: '#342E40',
-    accent: '#D8B467',
-  };
+  return out;
 }
 
-function drawMarbleGoldBackdrop(
-  ctx: CanvasRenderingContext2D,
-  w: number,
-  h: number,
-  horizonY: number
-): void {
-  const wallGrad = ctx.createLinearGradient(0, 0, w, horizonY);
-  wallGrad.addColorStop(0, '#EFE8DA');
-  wallGrad.addColorStop(0.55, '#E4D8C3');
-  wallGrad.addColorStop(1, '#D3C1A3');
-  ctx.fillStyle = wallGrad;
-  ctx.fillRect(0, 0, w, horizonY);
+function extractMacroZoomCanvas(
+  trimmedCutout: HTMLCanvasElement,
+  size: number
+): HTMLCanvasElement {
+  const out = document.createElement('canvas');
+  out.width = size;
+  out.height = size;
+  const ctx = out.getContext('2d');
+  if (!ctx) return out;
+
+  const sw = trimmedCutout.width;
+  const sh = trimmedCutout.height;
+  const cropW = Math.max(16, Math.round(sw * 0.38));
+  const cropH = Math.max(16, Math.round(sh * 0.38));
+  const sx = Math.max(0, Math.min(sw - cropW, Math.round(sw * 0.34)));
+  const sy = Math.max(0, Math.min(sh - cropH, Math.round(sh * 0.36)));
+
+  ctx.fillStyle = '#0b1018';
+  ctx.fillRect(0, 0, size, size);
 
   ctx.save();
-  const beamGrad = ctx.createLinearGradient(w * 0.1, 0, w * 0.85, horizonY);
-  beamGrad.addColorStop(0, 'rgba(255, 244, 214, 0.58)');
-  beamGrad.addColorStop(0.5, 'rgba(218, 179, 92, 0.24)');
-  beamGrad.addColorStop(1, 'rgba(218, 179, 92, 0)');
-  ctx.fillStyle = beamGrad;
-  ctx.beginPath();
-  ctx.moveTo(w * 0.05, 0);
-  ctx.lineTo(w * 0.62, 0);
-  ctx.lineTo(w * 0.95, horizonY);
-  ctx.lineTo(w * 0.25, horizonY);
-  ctx.closePath();
-  ctx.fill();
+  ctx.filter = 'contrast(1.14) saturate(1.12)';
+  ctx.drawImage(trimmedCutout, sx, sy, cropW, cropH, 0, 0, size, size);
   ctx.restore();
 
-  const floorGrad = ctx.createLinearGradient(0, horizonY, 0, h);
-  floorGrad.addColorStop(0, '#F7F3EB');
-  floorGrad.addColorStop(0.35, '#EAE1D0');
-  floorGrad.addColorStop(1, '#CFC0A6');
-  ctx.fillStyle = floorGrad;
-  ctx.fillRect(0, horizonY, w, h - horizonY);
+  const grad = ctx.createRadialGradient(
+    size * 0.5,
+    size * 0.5,
+    size * 0.18,
+    size * 0.5,
+    size * 0.5,
+    size * 0.72
+  );
+  grad.addColorStop(0, 'rgba(0,0,0,0)');
+  grad.addColorStop(1, 'rgba(5,8,14,0.68)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
 
+  return out;
+}
+
+function drawRoundedRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+) {
+  const radius = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.arcTo(x + w, y, x + w, y + h, radius);
+  ctx.arcTo(x + w, y + h, x, y + h, radius);
+  ctx.arcTo(x, y + h, x, y, radius);
+  ctx.arcTo(x, y, x + w, y, radius);
+  ctx.closePath();
+}
+
+function drawSceneEnvironment(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  presetId: PresetId
+) {
   ctx.save();
   ctx.beginPath();
-  ctx.rect(0, horizonY, w, h - horizonY);
+  ctx.rect(x, y, w, h);
   ctx.clip();
 
-  for (let i = 0; i < 7; i++) {
-    ctx.beginPath();
-    const startX = (w / 6) * i - w * 0.1;
-    ctx.moveTo(startX, horizonY);
-    ctx.bezierCurveTo(
-      startX + w * 0.14,
-      horizonY + (h - horizonY) * 0.32,
-      startX - w * 0.08,
-      horizonY + (h - horizonY) * 0.68,
-      startX + w * 0.18,
-      h
-    );
-    ctx.strokeStyle =
-      i % 2 === 0
-        ? 'rgba(196, 155, 72, 0.22)'
-        : 'rgba(148, 134, 114, 0.18)';
-    ctx.lineWidth = i % 2 === 0 ? 2.5 : 4;
-    ctx.stroke();
-  }
+  if (presetId === 'podium-daylight') {
+    const wallGrad = ctx.createLinearGradient(x, y, x + w, y + h);
+    wallGrad.addColorStop(0, '#cfd6df');
+    wallGrad.addColorStop(0.55, '#b6bfc9');
+    wallGrad.addColorStop(1, '#98a3b0');
+    ctx.fillStyle = wallGrad;
+    ctx.fillRect(x, y, w, h);
 
-  ctx.fillStyle = 'rgba(255, 252, 245, 0.75)';
-  ctx.fillRect(0, horizonY - 2, w, 4);
-  ctx.restore();
-}
-
-function drawMinimalPodiumBackdrop(
-  ctx: CanvasRenderingContext2D,
-  w: number,
-  h: number,
-  horizonY: number
-): void {
-  const bgGrad = ctx.createRadialGradient(
-    w * 0.5,
-    h * 0.35,
-    w * 0.08,
-    w * 0.5,
-    h * 0.45,
-    w * 0.85
-  );
-  bgGrad.addColorStop(0, '#F4F3F0');
-  bgGrad.addColorStop(0.65, '#E2E0DB');
-  bgGrad.addColorStop(1, '#C9C6BE');
-  ctx.fillStyle = bgGrad;
-  ctx.fillRect(0, 0, w, h);
-
-  ctx.save();
-  const archW = w * 0.56;
-  const archH = h * 0.54;
-  const archX = (w - archW) / 2;
-  const archY = horizonY - archH * 0.82;
-  const archGrad = ctx.createLinearGradient(archX, archY, archX + archW, horizonY);
-  archGrad.addColorStop(0, 'rgba(255, 255, 255, 0.55)');
-  archGrad.addColorStop(1, 'rgba(195, 191, 182, 0.35)');
-  ctx.fillStyle = archGrad;
-  ctx.beginPath();
-  ctx.arc(w / 2, archY + archW / 2, archW / 2, Math.PI, 0, false);
-  ctx.lineTo(archX + archW, horizonY);
-  ctx.lineTo(archX, horizonY);
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
-
-  const floorGrad = ctx.createLinearGradient(0, horizonY, 0, h);
-  floorGrad.addColorStop(0, '#D8D5CE');
-  floorGrad.addColorStop(1, '#BDB9B0');
-  ctx.fillStyle = floorGrad;
-  ctx.fillRect(0, horizonY, w, h - horizonY);
-
-  const podW = w * 0.64;
-  const podH = (h - horizonY) * 0.58;
-  const podX = (w - podW) / 2;
-  const podTopY = horizonY - podH * 0.14;
-  const ellipseRy = podW * 0.11;
-
-  const bodyGrad = ctx.createLinearGradient(podX, podTopY, podX + podW, podTopY);
-  bodyGrad.addColorStop(0, '#CFCBC2');
-  bodyGrad.addColorStop(0.35, '#F6F5F2');
-  bodyGrad.addColorStop(0.75, '#DFDCD4');
-  bodyGrad.addColorStop(1, '#B8B4AA');
-  ctx.fillStyle = bodyGrad;
-  ctx.fillRect(podX, podTopY, podW, podH);
-
-  ctx.beginPath();
-  ctx.ellipse(w / 2, podTopY, podW / 2, ellipseRy, 0, 0, Math.PI * 2);
-  ctx.fillStyle = '#FAF9F6';
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(255,255,255,0.85)';
-  ctx.lineWidth = 2;
-  ctx.stroke();
-}
-
-function drawDarkLuxuryBackdrop(
-  ctx: CanvasRenderingContext2D,
-  w: number,
-  h: number,
-  horizonY: number
-): void {
-  const bgGrad = ctx.createRadialGradient(
-    w * 0.5,
-    h * 0.34,
-    w * 0.04,
-    w * 0.5,
-    h * 0.42,
-    w * 0.85
-  );
-  bgGrad.addColorStop(0, '#332A1D');
-  bgGrad.addColorStop(0.38, '#171518');
-  bgGrad.addColorStop(1, '#070709');
-  ctx.fillStyle = bgGrad;
-  ctx.fillRect(0, 0, w, h);
-
-  ctx.save();
-  const haloGrad = ctx.createRadialGradient(
-    w * 0.5,
-    horizonY - h * 0.18,
-    w * 0.12,
-    w * 0.5,
-    horizonY - h * 0.18,
-    w * 0.36
-  );
-  haloGrad.addColorStop(0, 'rgba(212, 175, 55, 0.24)');
-  haloGrad.addColorStop(0.6, 'rgba(212, 175, 55, 0.07)');
-  haloGrad.addColorStop(1, 'rgba(212, 175, 55, 0)');
-  ctx.fillStyle = haloGrad;
-  ctx.fillRect(0, 0, w, horizonY);
-  ctx.restore();
-
-  const floorGrad = ctx.createLinearGradient(0, horizonY, 0, h);
-  floorGrad.addColorStop(0, '#1B1A1E');
-  floorGrad.addColorStop(0.3, '#101013');
-  floorGrad.addColorStop(1, '#060608');
-  ctx.fillStyle = floorGrad;
-  ctx.fillRect(0, horizonY, w, h - horizonY);
-
-  const lineGrad = ctx.createLinearGradient(w * 0.1, horizonY, w * 0.9, horizonY);
-  lineGrad.addColorStop(0, 'rgba(212, 175, 55, 0)');
-  lineGrad.addColorStop(0.5, 'rgba(212, 175, 55, 0.55)');
-  lineGrad.addColorStop(1, 'rgba(212, 175, 55, 0)');
-  ctx.fillStyle = lineGrad;
-  ctx.fillRect(0, horizonY - 1, w, 3);
-}
-
-function drawBotanicalWoodBackdrop(
-  ctx: CanvasRenderingContext2D,
-  w: number,
-  h: number,
-  horizonY: number
-): void {
-  const wallGrad = ctx.createLinearGradient(0, 0, w, horizonY);
-  wallGrad.addColorStop(0, '#F5EFE4');
-  wallGrad.addColorStop(1, '#DFD2BC');
-  ctx.fillStyle = wallGrad;
-  ctx.fillRect(0, 0, w, horizonY);
-
-  ctx.save();
-  ctx.fillStyle = 'rgba(72, 84, 58, 0.11)';
-  for (let i = 0; i < 6; i++) {
+    // Soft diagonal window sunlight shafts
     ctx.save();
-    ctx.translate(w * (0.12 + i * 0.14), horizonY * 0.25);
-    ctx.rotate((-28 + i * 11) * (Math.PI / 180));
+    ctx.fillStyle = 'rgba(255,255,255,0.22)';
     ctx.beginPath();
-    ctx.ellipse(0, 0, w * 0.045, w * 0.18, 0, 0, Math.PI * 2);
+    ctx.moveTo(x + w * 0.25, y);
+    ctx.lineTo(x + w * 0.65, y);
+    ctx.lineTo(x + w, y + h * 0.45);
+    ctx.lineTo(x + w * 0.6, y + h * 0.45);
+    ctx.closePath();
     ctx.fill();
     ctx.restore();
-  }
-  ctx.restore();
 
-  const woodGrad = ctx.createLinearGradient(0, horizonY, 0, h);
-  woodGrad.addColorStop(0, '#6E4B32');
-  woodGrad.addColorStop(0.45, '#543723');
-  woodGrad.addColorStop(1, '#362214');
-  ctx.fillStyle = woodGrad;
-  ctx.fillRect(0, horizonY, w, h - horizonY);
+    // Subtle botanical foliage silhouette top-left
+    ctx.save();
+    ctx.fillStyle = 'rgba(42, 74, 34, 0.34)';
+    for (let i = 0; i < 5; i++) {
+      ctx.beginPath();
+      ctx.ellipse(
+        x + w * (0.06 + i * 0.035),
+        y + h * (0.1 + (i % 2) * 0.06),
+        w * 0.08,
+        h * 0.025,
+        -0.45 + i * 0.22,
+        0,
+        Math.PI * 2
+      );
+      ctx.fill();
+    }
+    ctx.restore();
 
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(0, horizonY, w, h - horizonY);
-  ctx.clip();
-  for (let y = horizonY + 12; y < h; y += 18) {
+    // Floor plane
+    const floorY = y + h * 0.72;
+    const floorGrad = ctx.createLinearGradient(x, floorY, x, y + h);
+    floorGrad.addColorStop(0, '#aeb7c2');
+    floorGrad.addColorStop(1, '#8c96a4');
+    ctx.fillStyle = floorGrad;
+    ctx.fillRect(x, floorY, w, y + h - floorY);
+
+    // Architectural white podium block
+    const pedW = w * 0.68;
+    const pedH = h * 0.16;
+    const pedX = x + (w - pedW) / 2;
+    const pedY = floorY - pedH * 0.42;
+
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.22)';
+    ctx.fillRect(pedX + w * 0.02, pedY + pedH * 0.88, pedW, pedH * 0.24);
+
+    ctx.fillStyle = '#f8fafc';
+    drawRoundedRectPath(ctx, pedX, pedY, pedW, pedH * 0.28, 6);
+    ctx.fill();
+
+    const frontGrad = ctx.createLinearGradient(pedX, pedY, pedX + pedW, pedY + pedH);
+    frontGrad.addColorStop(0, '#eef2f6');
+    frontGrad.addColorStop(1, '#cbd5e1');
+    ctx.fillStyle = frontGrad;
+    ctx.fillRect(pedX, pedY + pedH * 0.22, pedW, pedH * 0.78);
+  } else if (presetId === 'slate-gold-led') {
+    const bgGrad = ctx.createLinearGradient(x, y, x + w, y + h);
+    bgGrad.addColorStop(0, '#191c22');
+    bgGrad.addColorStop(0.55, '#0f1116');
+    bgGrad.addColorStop(1, '#08090c');
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(x, y, w, h);
+
+    // Warm diagonal golden architectural light beam
+    ctx.save();
+    ctx.strokeStyle = 'rgba(245, 185, 66, 0.75)';
+    ctx.lineWidth = Math.max(3, w * 0.008);
+    ctx.shadowColor = '#f59e0b';
+    ctx.shadowBlur = 28;
     ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.bezierCurveTo(w * 0.33, y + 4, w * 0.66, y - 4, w, y + 2);
-    ctx.strokeStyle = 'rgba(28, 16, 8, 0.22)';
-    ctx.lineWidth = 2;
+    ctx.moveTo(x + w * 0.05, y + h * 0.42);
+    ctx.lineTo(x + w * 0.42, y + h * 0.04);
     ctx.stroke();
+    ctx.restore();
+
+    // Dark slate pedestal slab
+    const slabY = y + h * 0.72;
+    const slabGrad = ctx.createLinearGradient(x, slabY, x + w, y + h);
+    slabGrad.addColorStop(0, '#272b33');
+    slabGrad.addColorStop(0.5, '#181b20');
+    slabGrad.addColorStop(1, '#0c0e12');
+    ctx.fillStyle = slabGrad;
+    ctx.fillRect(x, slabY, w, y + h - slabY);
+
+    // Under-slab golden LED strip
+    ctx.save();
+    ctx.strokeStyle = '#fbbf24';
+    ctx.lineWidth = Math.max(2, h * 0.005);
+    ctx.shadowColor = '#f59e0b';
+    ctx.shadowBlur = 22;
+    ctx.beginPath();
+    ctx.moveTo(x + w * 0.08, slabY + h * 0.14);
+    ctx.lineTo(x + w * 0.92, slabY + h * 0.11);
+    ctx.stroke();
+    ctx.restore();
+
+    // Metallic chrome sphere accent on right
+    const sphereR = Math.min(w, h) * 0.075;
+    const sx = x + w * 0.82;
+    const sy = slabY - sphereR * 0.45;
+    const sphereGrad = ctx.createRadialGradient(
+      sx - sphereR * 0.35,
+      sy - sphereR * 0.35,
+      sphereR * 0.1,
+      sx,
+      sy,
+      sphereR
+    );
+    sphereGrad.addColorStop(0, '#f8fafc');
+    sphereGrad.addColorStop(0.45, '#64748b');
+    sphereGrad.addColorStop(0.85, '#1e293b');
+    sphereGrad.addColorStop(1, '#94a3b8');
+    ctx.fillStyle = sphereGrad;
+    ctx.beginPath();
+    ctx.arc(sx, sy, sphereR, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (presetId === 'neon-reflection') {
+    const bgGrad = ctx.createRadialGradient(
+      x + w * 0.5,
+      y + h * 0.42,
+      w * 0.05,
+      x + w * 0.5,
+      y + h * 0.5,
+      w * 0.78
+    );
+    bgGrad.addColorStop(0, '#0f2942');
+    bgGrad.addColorStop(0.55, '#07111e');
+    bgGrad.addColorStop(1, '#03060c');
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(x, y, w, h);
+
+    // Glowing cyan neon ring behind product
+    const ringR = Math.min(w, h) * 0.29;
+    ctx.save();
+    ctx.strokeStyle = '#7dd3fc';
+    ctx.lineWidth = Math.max(4, w * 0.011);
+    ctx.shadowColor = '#0ea5e9';
+    ctx.shadowBlur = 36;
+    ctx.beginPath();
+    ctx.arc(x + w * 0.5, y + h * 0.46, ringR, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+
+    // Wet reflective floor
+    const floorY = y + h * 0.73;
+    const floorGrad = ctx.createLinearGradient(x, floorY, x, y + h);
+    floorGrad.addColorStop(0, 'rgba(14, 165, 233, 0.22)');
+    floorGrad.addColorStop(0.25, '#060c16');
+    floorGrad.addColorStop(1, '#020408');
+    ctx.fillStyle = floorGrad;
+    ctx.fillRect(x, floorY, w, y + h - floorY);
+  } else if (presetId === 'water-splash') {
+    const bgGrad = ctx.createRadialGradient(
+      x + w * 0.5,
+      y + h * 0.4,
+      w * 0.06,
+      x + w * 0.5,
+      y + h * 0.5,
+      w * 0.8
+    );
+    bgGrad.addColorStop(0, '#103547');
+    bgGrad.addColorStop(0.55, '#07151f');
+    bgGrad.addColorStop(1, '#03070b');
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(x, y, w, h);
+
+    // Wet dark rock floor
+    const floorY = y + h * 0.74;
+    ctx.fillStyle = '#091118';
+    ctx.fillRect(x, floorY, w, y + h - floorY);
+
+    // Procedural crystal water splash droplets & arc
+    ctx.save();
+    ctx.strokeStyle = 'rgba(186, 230, 253, 0.55)';
+    ctx.lineWidth = Math.max(2, w * 0.005);
+    ctx.beginPath();
+    ctx.arc(
+      x + w * 0.48,
+      y + h * 0.66,
+      w * 0.34,
+      Math.PI * 0.92,
+      Math.PI * 1.85
+    );
+    ctx.stroke();
+
+    for (let i = 0; i < 42; i++) {
+      const angle = Math.PI * 0.85 + (i / 42) * Math.PI * 1.25;
+      const dist = w * (0.24 + ((i * 37) % 18) * 0.011);
+      const dx = x + w * 0.5 + Math.cos(angle) * dist;
+      const dy = y + h * 0.62 + Math.sin(angle) * dist * 0.75;
+      const r = Math.max(1.5, ((i * 19) % 6) * (w / 420));
+      ctx.fillStyle =
+        i % 3 === 0 ? 'rgba(224,242,254,0.85)' : 'rgba(125,211,252,0.55)';
+      ctx.beginPath();
+      ctx.arc(dx, dy, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  } else if (presetId === 'urban-lifestyle') {
+    const skyGrad = ctx.createLinearGradient(x, y, x, y + h * 0.75);
+    skyGrad.addColorStop(0, '#1e293b');
+    skyGrad.addColorStop(0.5, '#7c3f1d');
+    skyGrad.addColorStop(1, '#f59e0b');
+    ctx.fillStyle = skyGrad;
+    ctx.fillRect(x, y, w, h);
+
+    // Golden sunset bokeh circles
+    for (let i = 0; i < 14; i++) {
+      const bx = x + w * (((i * 29) % 90) / 100 + 0.05);
+      const by = y + h * (((i * 17) % 55) / 100 + 0.08);
+      const br = w * (0.025 + (i % 4) * 0.015);
+      ctx.fillStyle = 'rgba(253, 224, 71, 0.14)';
+      ctx.beginPath();
+      ctx.arc(bx, by, br, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    const streetY = y + h * 0.7;
+    const streetGrad = ctx.createLinearGradient(x, streetY, x, y + h);
+    streetGrad.addColorStop(0, '#47362b');
+    streetGrad.addColorStop(0.4, '#1e242b');
+    streetGrad.addColorStop(1, '#0f1318');
+    ctx.fillStyle = streetGrad;
+    ctx.fillRect(x, streetY, w, y + h - streetY);
+  } else {
+    const bgGrad = ctx.createRadialGradient(
+      x + w * 0.5,
+      y + h * 0.42,
+      w * 0.06,
+      x + w * 0.5,
+      y + h * 0.5,
+      w * 0.82
+    );
+    bgGrad.addColorStop(0, '#2a2216');
+    bgGrad.addColorStop(0.55, '#12100e');
+    bgGrad.addColorStop(1, '#070709');
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(x, y, w, h);
+
+    const floorY = y + h * 0.73;
+    ctx.fillStyle = '#09090b';
+    ctx.fillRect(x, floorY, w, y + h - floorY);
   }
-  ctx.fillStyle = 'rgba(245, 224, 185, 0.45)';
-  ctx.fillRect(0, horizonY, w, 3);
+
   ctx.restore();
 }
 
-function drawCustomMoodBackdrop(
+function drawProductHeroSubject(
+  ctx: CanvasRenderingContext2D,
+  trimmedCutout: HTMLCanvasElement,
+  centerX: number,
+  floorY: number,
+  maxW: number,
+  maxH: number,
+  tiltDeg: number
+) {
+  const aspect = trimmedCutout.width / Math.max(1, trimmedCutout.height);
+  let drawW = maxW;
+  let drawH = drawW / aspect;
+  if (drawH > maxH) {
+    drawH = maxH;
+    drawW = drawH * aspect;
+  }
+
+  // Ground contact shadow
+  ctx.save();
+  const shadowGrad = ctx.createRadialGradient(
+    centerX,
+    floorY,
+    drawW * 0.05,
+    centerX,
+    floorY,
+    drawW * 0.56
+  );
+  shadowGrad.addColorStop(0, 'rgba(0, 0, 0, 0.72)');
+  shadowGrad.addColorStop(0.55, 'rgba(0, 0, 0, 0.34)');
+  shadowGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = shadowGrad;
+  ctx.beginPath();
+  ctx.ellipse(centerX, floorY, drawW * 0.54, drawH * 0.08, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // Subtle floor reflection
+  ctx.save();
+  ctx.globalAlpha = 0.2;
+  ctx.translate(centerX, floorY + drawH * 0.46);
+  ctx.scale(1, -0.45);
+  ctx.drawImage(
+    trimmedCutout,
+    -drawW / 2,
+    -drawH / 2,
+    drawW,
+    drawH
+  );
+  ctx.restore();
+
+  // Main product with crisp studio contrast
+  ctx.save();
+  ctx.translate(centerX, floorY - drawH * 0.47);
+  ctx.rotate((tiltDeg * Math.PI) / 180);
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
+  ctx.shadowBlur = 24;
+  ctx.shadowOffsetY = 12;
+  ctx.filter = 'contrast(1.06) saturate(1.08)';
+  ctx.drawImage(trimmedCutout, -drawW / 2, -drawH / 2, drawW, drawH);
+  ctx.restore();
+}
+
+function drawFeatureShieldBadge(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  w: number,
+  h: number,
+  text: string,
+  lang: Language
+) {
+  ctx.save();
+  drawRoundedRectPath(ctx, cx - w / 2, cy - h / 2, w, h, 24);
+  const grad = ctx.createLinearGradient(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2);
+  grad.addColorStop(0, 'rgba(14, 116, 144, 0.92)');
+  grad.addColorStop(1, 'rgba(3, 105, 161, 0.94)');
+  ctx.fillStyle = grad;
+  ctx.shadowColor = '#38bdf8';
+  ctx.shadowBlur = 24;
+  ctx.fill();
+
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = '#7dd3fc';
+  ctx.stroke();
+
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = '#ffffff';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const fontSize = Math.max(20, Math.round(w * 0.13));
+  ctx.font = `700 ${fontSize}px ${lang === 'ar' ? 'Cairo, sans-serif' : 'Plus Jakarta Sans, sans-serif'}`;
+  ctx.fillText(text, cx, cy, w * 0.88);
+  ctx.restore();
+}
+
+async function applyBrandOverlay(
   ctx: CanvasRenderingContext2D,
   w: number,
   h: number,
-  horizonY: number,
-  customPrompt: string
-): void {
-  const palette = resolveCustomPalette(customPrompt);
-  const wallGrad = ctx.createLinearGradient(0, 0, 0, horizonY);
-  wallGrad.addColorStop(0, palette.topBg);
-  wallGrad.addColorStop(1, palette.bottomBg);
-  ctx.fillStyle = wallGrad;
-  ctx.fillRect(0, 0, w, horizonY);
-
-  const glow = ctx.createRadialGradient(
-    w * 0.5,
-    horizonY * 0.65,
-    w * 0.05,
-    w * 0.5,
-    horizonY * 0.65,
-    w * 0.55
-  );
-  glow.addColorStop(0, `${palette.accent}44`);
-  glow.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.fillStyle = glow;
-  ctx.fillRect(0, 0, w, horizonY);
-
-  const floorGrad = ctx.createLinearGradient(0, horizonY, 0, h);
-  floorGrad.addColorStop(0, palette.surface);
-  floorGrad.addColorStop(1, palette.topBg);
-  ctx.fillStyle = floorGrad;
-  ctx.fillRect(0, horizonY, w, h - horizonY);
-
-  ctx.fillStyle = `${palette.accent}66`;
-  ctx.fillRect(0, horizonY - 1, w, 2);
-}
-
-export async function drawBrandWatermark(
-  ctx: CanvasRenderingContext2D,
-  canvasWidth: number,
-  canvasHeight: number,
   brand: BrandConfig,
   lang: Language
-): Promise<void> {
+) {
   if (!brand.enabled) return;
-  const cleanName = brand.storeName.trim();
-  const cleanTagline = brand.tagline.trim();
-  if (!cleanName && !brand.logoDataUrl) return;
+  const name = brand.storeName.trim();
+  const tagline = brand.tagline.trim();
+  if (!name && !tagline && !brand.logoDataUrl) return;
 
-  const scale = canvasWidth / 1080;
-  const margin = Math.round(44 * scale);
-  const padX = Math.round(24 * scale);
-  const padY = Math.round(16 * scale);
-  const logoSize = brand.logoDataUrl ? Math.round(54 * scale) : 0;
-  const gap = brand.logoDataUrl && cleanName ? Math.round(16 * scale) : 0;
+  const pad = Math.round(w * 0.036);
+  const pillH = Math.round(h * 0.062);
+  const pillW = Math.round(w * 0.44);
 
-  let logoImg: HTMLImageElement | null = null;
-  if (brand.logoDataUrl) {
-    try {
-      logoImg = await loadImageElement(brand.logoDataUrl);
-    } catch {
-      logoImg = null;
-    }
+  let bx = pad;
+  let by = h - pillH - pad;
+
+  if (brand.position === 'bottom-end') {
+    bx = lang === 'ar' ? pad : w - pillW - pad;
+  } else if (brand.position === 'bottom-start') {
+    bx = lang === 'ar' ? w - pillW - pad : pad;
+  } else if (brand.position === 'top-start') {
+    bx = lang === 'ar' ? w - pillW - pad : pad;
+    by = pad;
   }
 
   ctx.save();
-  const titleFontSize = Math.round(26 * scale);
-  const tagFontSize = Math.round(17 * scale);
-  const titleFont =
-    lang === 'ar'
-      ? `700 ${titleFontSize}px "Readex Pro", "IBM Plex Sans Arabic", sans-serif`
-      : `700 ${titleFontSize}px "Plus Jakarta Sans", sans-serif`;
-  const tagFont =
-    lang === 'ar'
-      ? `400 ${tagFontSize}px "IBM Plex Sans Arabic", sans-serif`
-      : `400 ${tagFontSize}px "Plus Jakarta Sans", sans-serif`;
-
-  ctx.font = titleFont;
-  const nameWidth = cleanName ? ctx.measureText(cleanName).width : 0;
-  ctx.font = tagFont;
-  const tagWidth = cleanTagline ? ctx.measureText(cleanTagline).width : 0;
-
-  const textBlockWidth = Math.max(nameWidth, tagWidth);
-  const effectiveLogoSize = logoImg ? logoSize : 0;
-  const effectiveGap = logoImg && textBlockWidth > 0 ? gap : 0;
-
-  const pillWidth = Math.min(
-    canvasWidth - margin * 2,
-    padX * 2 + effectiveLogoSize + effectiveGap + textBlockWidth
-  );
-  const pillHeight = Math.max(
-    effectiveLogoSize + padY * 2,
-    (cleanTagline ? titleFontSize + tagFontSize + 10 : titleFontSize + 6) +
-      padY * 2
-  );
-
-  let boxX = margin;
-  let boxY = canvasHeight - margin - pillHeight;
-
-  if (brand.position === 'bottom-end') {
-    boxX = canvasWidth - margin - pillWidth;
-    boxY = canvasHeight - margin - pillHeight;
-  } else if (brand.position === 'top-end') {
-    boxX = canvasWidth - margin - pillWidth;
-    boxY = margin;
-  }
-
-  const radius = Math.round(18 * scale);
-  ctx.beginPath();
-  ctx.roundRect(boxX, boxY, pillWidth, pillHeight, radius);
-  ctx.fillStyle = 'rgba(11, 11, 14, 0.78)';
+  drawRoundedRectPath(ctx, bx, by, pillW, pillH, pillH / 2);
+  ctx.fillStyle = 'rgba(9, 11, 16, 0.82)';
   ctx.fill();
-  ctx.lineWidth = Math.max(1.5, 2 * scale);
-  ctx.strokeStyle = 'rgba(201, 164, 76, 0.55)';
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = 'rgba(212, 175, 55, 0.55)';
   ctx.stroke();
 
-  let cursorX = boxX + padX;
-  if (logoImg) {
-    const logoY = boxY + (pillHeight - effectiveLogoSize) / 2;
-    ctx.save();
-    ctx.beginPath();
-    ctx.roundRect(
-      cursorX,
-      logoY,
-      effectiveLogoSize,
-      effectiveLogoSize,
-      Math.round(10 * scale)
-    );
-    ctx.clip();
-    ctx.drawImage(
-      logoImg,
-      cursorX,
-      logoY,
-      effectiveLogoSize,
-      effectiveLogoSize
-    );
-    ctx.restore();
-    cursorX += effectiveLogoSize + effectiveGap;
+  let textStartX = bx + pillW / 2;
+  if (brand.logoDataUrl) {
+    try {
+      const logoImg = await loadImageElement(brand.logoDataUrl);
+      const logoSize = Math.round(pillH * 0.72);
+      const lx = lang === 'ar' ? bx + pillW - logoSize - 12 : bx + 12;
+      const ly = by + (pillH - logoSize) / 2;
+      ctx.save();
+      drawRoundedRectPath(ctx, lx, ly, logoSize, logoSize, logoSize / 2);
+      ctx.clip();
+      ctx.drawImage(logoImg, lx, ly, logoSize, logoSize);
+      ctx.restore();
+      textStartX = lang === 'ar' ? bx + (pillW - logoSize) / 2 : bx + logoSize + (pillW - logoSize) / 2;
+    } catch {
+      // Ignore logo load error
+    }
   }
 
-  if (cleanName) {
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#FAF7F0';
-    ctx.font = titleFont;
+  ctx.fillStyle = '#f8fafc';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const titleSize = Math.max(16, Math.round(pillH * 0.34));
+  ctx.font = `700 ${titleSize}px ${lang === 'ar' ? 'Cairo, sans-serif' : 'Plus Jakarta Sans, sans-serif'}`;
+  ctx.fillText(
+    name || tagline,
+    textStartX,
+    tagline && name ? by + pillH * 0.38 : by + pillH * 0.5,
+    pillW * 0.76
+  );
 
-    if (cleanTagline) {
-      const centerY = boxY + pillHeight / 2;
-      ctx.fillText(
-        cleanName,
-        cursorX,
-        centerY - tagFontSize * 0.62,
-        pillWidth - (cursorX - boxX) - padX
-      );
-      ctx.fillStyle = '#DEC06A';
-      ctx.font = tagFont;
-      ctx.fillText(
-        cleanTagline,
-        cursorX,
-        centerY + titleFontSize * 0.68,
-        pillWidth - (cursorX - boxX) - padX
-      );
-    } else {
-      ctx.fillText(
-        cleanName,
-        cursorX,
-        boxY + pillHeight / 2,
-        pillWidth - (cursorX - boxX) - padX
-      );
-    }
+  if (name && tagline) {
+    ctx.fillStyle = '#f5d061';
+    const subSize = Math.max(12, Math.round(pillH * 0.24));
+    ctx.font = `500 ${subSize}px ${lang === 'ar' ? 'Cairo, sans-serif' : 'Plus Jakarta Sans, sans-serif'}`;
+    ctx.fillText(tagline, textStartX, by + pillH * 0.72, pillW * 0.76);
   }
 
   ctx.restore();
@@ -609,166 +579,212 @@ export async function drawBrandWatermark(
 export async function renderStudioScene(params: {
   cutoutCanvas: HTMLCanvasElement;
   presetId: PresetId;
+  layout: ShowcaseLayout;
+  category: ProductCategory;
+  badgeText: string;
   customPrompt: string;
   aspectRatio: AspectRatioKey;
   brand: BrandConfig;
   lang: Language;
 }): Promise<{ dataUrl: string; width: number; height: number }> {
-  const { cutoutCanvas, presetId, customPrompt, aspectRatio, brand, lang } =
-    params;
+  const {
+    cutoutCanvas,
+    presetId,
+    layout,
+    category,
+    badgeText,
+    aspectRatio,
+    brand,
+    lang,
+  } = params;
+
   const spec = ASPECT_RATIOS[aspectRatio];
-  const { width: w, height: h } = spec;
+  const w = spec.width;
+  const h = spec.height;
 
-  const outCanvas = document.createElement('canvas');
-  outCanvas.width = w;
-  outCanvas.height = h;
-  const ctx = outCanvas.getContext('2d');
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
   if (!ctx) {
-    throw new Error('Unable to initialize 2D studio canvas.');
+    throw new Error('Failed to create studio render canvas.');
   }
 
-  const horizonY = Math.round(h * 0.67);
+  const trimmedCutout = createTrimmedCutout(cutoutCanvas);
+  const catSpec =
+    PRODUCT_CATEGORIES.find((c) => c.id === category) ?? PRODUCT_CATEGORIES[0];
+  const resolvedBadge =
+    badgeText.trim() ||
+    (lang === 'ar' ? catSpec.defaultBadgeAr : catSpec.defaultBadgeEn);
 
-  switch (presetId) {
-    case 'marble-gold':
-      drawMarbleGoldBackdrop(ctx, w, h, horizonY);
-      break;
-    case 'minimal-podium':
-      drawMinimalPodiumBackdrop(ctx, w, h, horizonY);
-      break;
-    case 'dark-luxury':
-      drawDarkLuxuryBackdrop(ctx, w, h, horizonY);
-      break;
-    case 'botanical-wood':
-      drawBotanicalWoodBackdrop(ctx, w, h, horizonY);
-      break;
-    case 'custom':
-      drawCustomMoodBackdrop(ctx, w, h, horizonY, customPrompt);
-      break;
-  }
+  if (layout === 'bento') {
+    // 5-Panel E-Commerce Bento Poster (inspired by reference images)
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(0, 0, w, h);
 
-  const bbox = getOpaqueBoundingBox(cutoutCanvas);
-  const maxProdW = w * 0.66;
-  const maxProdH = h * (aspectRatio === '9:16' ? 0.52 : 0.62);
-  const scaleFactor = Math.min(maxProdW / bbox.width, maxProdH / bbox.height);
+    const gap = Math.round(w * 0.008);
+    const topH = Math.round(h * 0.55);
+    const botH = h - topH - gap;
+    const topLeftW = Math.round(w * 0.52);
+    const topRightW = w - topLeftW - gap;
 
-  const drawW = Math.round(bbox.width * scaleFactor);
-  const drawH = Math.round(bbox.height * scaleFactor);
-  const drawX = Math.round((w - drawW) / 2);
-  const baseLineY =
-    presetId === 'minimal-podium'
-      ? Math.round(horizonY + (h - horizonY) * 0.02)
-      : Math.round(horizonY + (h - horizonY) * 0.24);
-  const drawY = Math.max(Math.round(h * 0.08), baseLineY - drawH);
-  const contactY = drawY + drawH;
+    // Panel 1 (Top-Left): Action Water/Neon Hero
+    const p1Preset: PresetId =
+      presetId === 'custom' ? 'water-splash' : presetId;
+    drawSceneEnvironment(ctx, 0, 0, topLeftW, topH, p1Preset);
+    drawProductHeroSubject(
+      ctx,
+      trimmedCutout,
+      topLeftW * 0.5,
+      topH * 0.77,
+      topLeftW * 0.76,
+      topH * 0.66,
+      -12
+    );
 
-  ctx.save();
-  const ambientShadow = ctx.createRadialGradient(
-    w / 2,
-    contactY,
-    drawW * 0.06,
-    w / 2,
-    contactY,
-    drawW * 0.62
-  );
-  ambientShadow.addColorStop(0, 'rgba(0, 0, 0, 0.44)');
-  ambientShadow.addColorStop(0.55, 'rgba(0, 0, 0, 0.18)');
-  ambientShadow.addColorStop(1, 'rgba(0, 0, 0, 0)');
-  ctx.fillStyle = ambientShadow;
-  ctx.beginPath();
-  ctx.ellipse(w / 2, contactY, drawW * 0.62, drawW * 0.13, 0, 0, Math.PI * 2);
-  ctx.fill();
+    // Panel 2 (Top-Right): Architectural Podium / Slate Luxury Hero
+    const p2X = topLeftW + gap;
+    const p2Preset: PresetId =
+      p1Preset === 'podium-daylight' ? 'slate-gold-led' : 'podium-daylight';
+    drawSceneEnvironment(ctx, p2X, 0, topRightW, topH, p2Preset);
+    drawProductHeroSubject(
+      ctx,
+      trimmedCutout,
+      p2X + topRightW * 0.5,
+      topH * 0.75,
+      topRightW * 0.74,
+      topH * 0.64,
+      8
+    );
 
-  const tightShadow = ctx.createRadialGradient(
-    w / 2,
-    contactY,
-    drawW * 0.02,
-    w / 2,
-    contactY,
-    drawW * 0.36
-  );
-  tightShadow.addColorStop(0, 'rgba(0, 0, 0, 0.68)');
-  tightShadow.addColorStop(1, 'rgba(0, 0, 0, 0)');
-  ctx.fillStyle = tightShadow;
-  ctx.beginPath();
-  ctx.ellipse(w / 2, contactY, drawW * 0.36, drawW * 0.055, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
+    const botY = topH + gap;
+    const colW = Math.floor((w - gap * 2) / 3);
 
-  if (presetId === 'marble-gold' || presetId === 'dark-luxury') {
+    // Panel 3 (Bottom-Left): Zoomed Macro Texture Close-Up
+    const macroCanvas = extractMacroZoomCanvas(
+      trimmedCutout,
+      Math.max(colW, botH)
+    );
+    ctx.drawImage(macroCanvas, 0, botY, colW, botH);
     ctx.save();
-    ctx.beginPath();
-    ctx.rect(0, contactY, w, h - contactY);
-    ctx.clip();
-    ctx.globalAlpha = presetId === 'dark-luxury' ? 0.2 : 0.14;
-    ctx.translate(0, contactY * 2 + 4);
-    ctx.scale(1, -1);
-    ctx.drawImage(
-      cutoutCanvas,
-      bbox.x,
-      bbox.y,
-      bbox.width,
-      bbox.height,
-      drawX,
-      drawY,
-      drawW,
-      drawH
+    ctx.fillStyle = 'rgba(9, 11, 16, 0.74)';
+    drawRoundedRectPath(ctx, 14, botY + botH - 46, colW - 28, 32, 16);
+    ctx.fill();
+    ctx.fillStyle = '#f5d061';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `700 15px ${lang === 'ar' ? 'Cairo, sans-serif' : 'Plus Jakarta Sans, sans-serif'}`;
+    ctx.fillText(
+      lang === 'ar' ? 'تفاصيل الخامة عن قرب' : 'Macro Texture Detail',
+      colW / 2,
+      botY + botH - 30
     );
     ctx.restore();
 
-    const fadeGrad = ctx.createLinearGradient(
-      0,
-      contactY,
-      0,
-      Math.min(h, contactY + drawH * 0.45)
+    // Panel 4 (Bottom-Center): Feature Spotlight Card
+    const p4X = colW + gap;
+    drawSceneEnvironment(ctx, p4X, botY, colW, botH, 'neon-reflection');
+    drawProductHeroSubject(
+      ctx,
+      trimmedCutout,
+      p4X + colW * 0.5,
+      botY + botH * 0.68,
+      colW * 0.7,
+      botH * 0.52,
+      -6
     );
-    fadeGrad.addColorStop(0, 'rgba(0,0,0,0)');
-    fadeGrad.addColorStop(
-      1,
-      presetId === 'dark-luxury' ? '#0C0C0F' : '#DDD0B8'
+    drawFeatureShieldBadge(
+      ctx,
+      p4X + colW * 0.5,
+      botY + botH * 0.84,
+      colW * 0.84,
+      44,
+      resolvedBadge,
+      lang
     );
-    ctx.fillStyle = fadeGrad;
-    ctx.fillRect(0, contactY, w, Math.min(h - contactY, drawH * 0.45));
+
+    // Panel 5 (Bottom-Right): Lifestyle / Gold LED Studio Angle
+    const p5X = (colW + gap) * 2;
+    const p5W = w - p5X;
+    drawSceneEnvironment(ctx, p5X, botY, p5W, botH, 'urban-lifestyle');
+    drawProductHeroSubject(
+      ctx,
+      trimmedCutout,
+      p5X + p5W * 0.5,
+      botY + botH * 0.76,
+      p5W * 0.74,
+      botH * 0.62,
+      5
+    );
+  } else if (layout === 'loupe') {
+    // Hero Action Scene + Circular Macro Loupe + Glowing Feature Shield
+    drawSceneEnvironment(ctx, 0, 0, w, h, presetId);
+    drawProductHeroSubject(
+      ctx,
+      trimmedCutout,
+      w * 0.46,
+      h * 0.78,
+      w * 0.74,
+      h * 0.66,
+      -10
+    );
+
+    // Circular Macro Loupe at top-right
+    const loupeR = Math.round(w * 0.145);
+    const loupeCx = w - loupeR - Math.round(w * 0.055);
+    const loupeCy = loupeR + Math.round(h * 0.055);
+    const macroZoom = extractMacroZoomCanvas(trimmedCutout, loupeR * 2);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(loupeCx, loupeCy, loupeR, 0, Math.PI * 2);
+    ctx.closePath();
+    ctx.save();
+    ctx.clip();
+    ctx.drawImage(
+      macroZoom,
+      loupeCx - loupeR,
+      loupeCy - loupeR,
+      loupeR * 2,
+      loupeR * 2
+    );
+    ctx.restore();
+
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = '#7dd3fc';
+    ctx.shadowColor = '#38bdf8';
+    ctx.shadowBlur = 24;
+    ctx.stroke();
+    ctx.restore();
+
+    // Glowing Feature Shield below Loupe
+    drawFeatureShieldBadge(
+      ctx,
+      loupeCx,
+      loupeCy + loupeR + Math.round(h * 0.075),
+      Math.round(w * 0.31),
+      Math.round(h * 0.068),
+      resolvedBadge,
+      lang
+    );
+  } else {
+    // Single Hero Studio Shot
+    drawSceneEnvironment(ctx, 0, 0, w, h, presetId);
+    drawProductHeroSubject(
+      ctx,
+      trimmedCutout,
+      w * 0.5,
+      h * 0.77,
+      w * 0.74,
+      h * 0.66,
+      presetId === 'water-splash' ? -10 : 0
+    );
   }
 
-  ctx.save();
-  ctx.shadowColor =
-    presetId === 'dark-luxury' || presetId === 'marble-gold'
-      ? 'rgba(235, 200, 120, 0.22)'
-      : 'rgba(255, 255, 255, 0.18)';
-  ctx.shadowBlur = 18;
-  ctx.shadowOffsetX = -4;
-  ctx.shadowOffsetY = -4;
-  ctx.drawImage(
-    cutoutCanvas,
-    bbox.x,
-    bbox.y,
-    bbox.width,
-    bbox.height,
-    drawX,
-    drawY,
-    drawW,
-    drawH
-  );
-  ctx.restore();
-
-  const vignette = ctx.createRadialGradient(
-    w / 2,
-    h / 2,
-    w * 0.35,
-    w / 2,
-    h / 2,
-    Math.max(w, h) * 0.78
-  );
-  vignette.addColorStop(0, 'rgba(0, 0, 0, 0)');
-  vignette.addColorStop(1, 'rgba(0, 0, 0, 0.26)');
-  ctx.fillStyle = vignette;
-  ctx.fillRect(0, 0, w, h);
-
-  await drawBrandWatermark(ctx, w, h, brand, lang);
+  await applyBrandOverlay(ctx, w, h, brand, lang);
 
   return {
-    dataUrl: outCanvas.toDataURL('image/png', 0.96),
+    dataUrl: canvas.toDataURL('image/png'),
     width: w,
     height: h,
   };
@@ -782,40 +798,40 @@ export async function frameGeneratedImageWithBrand(params: {
 }): Promise<{ dataUrl: string; width: number; height: number }> {
   const { generatedImageDataUrl, aspectRatio, brand, lang } = params;
   const spec = ASPECT_RATIOS[aspectRatio];
-  const { width: w, height: h } = spec;
-
   const img = await loadImageElement(generatedImageDataUrl);
-  const outCanvas = document.createElement('canvas');
-  outCanvas.width = w;
-  outCanvas.height = h;
-  const ctx = outCanvas.getContext('2d');
+
+  const canvas = document.createElement('canvas');
+  canvas.width = spec.width;
+  canvas.height = spec.height;
+  const ctx = canvas.getContext('2d');
   if (!ctx) {
-    throw new Error('Unable to initialize framing canvas.');
+    throw new Error('Failed to create framing canvas.');
   }
 
-  const imgRatio = img.width / img.height;
-  const targetRatio = w / h;
-
-  let sx = 0;
-  let sy = 0;
-  let sWidth = img.width;
-  let sHeight = img.height;
+  // Cover-fit generated image cleanly
+  const imgRatio = img.width / Math.max(1, img.height);
+  const targetRatio = spec.width / spec.height;
+  let drawW = spec.width;
+  let drawH = spec.height;
+  let offsetX = 0;
+  let offsetY = 0;
 
   if (imgRatio > targetRatio) {
-    sWidth = Math.round(img.height * targetRatio);
-    sx = Math.round((img.width - sWidth) / 2);
+    drawH = spec.height;
+    drawW = drawH * imgRatio;
+    offsetX = (spec.width - drawW) / 2;
   } else {
-    sHeight = Math.round(img.width / targetRatio);
-    sy = Math.round((img.height - sHeight) / 2);
+    drawW = spec.width;
+    drawH = drawW / imgRatio;
+    offsetY = (spec.height - drawH) / 2;
   }
 
-  ctx.drawImage(img, sx, sy, sWidth, sHeight, 0, 0, w, h);
-
-  await drawBrandWatermark(ctx, w, h, brand, lang);
+  ctx.drawImage(img, offsetX, offsetY, drawW, drawH);
+  await applyBrandOverlay(ctx, spec.width, spec.height, brand, lang);
 
   return {
-    dataUrl: outCanvas.toDataURL('image/png', 0.96),
-    width: w,
-    height: h,
+    dataUrl: canvas.toDataURL('image/png'),
+    width: spec.width,
+    height: spec.height,
   };
 }

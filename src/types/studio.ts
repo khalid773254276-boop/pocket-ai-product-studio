@@ -1,27 +1,24 @@
 export type Language = 'ar' | 'en';
-
+export type EngineMode = 'local' | 'gemini';
 export type AspectRatioKey = '1:1' | '9:16' | '4:5';
 
+export type ProductCategory =
+  | 'auto'
+  | 'footwear'
+  | 'perfume'
+  | 'cosmetics'
+  | 'electronics'
+  | 'fashion';
+
+export type ShowcaseLayout = 'hero' | 'bento' | 'loupe';
+
 export type PresetId =
-  | 'marble-gold'
-  | 'minimal-podium'
-  | 'dark-luxury'
-  | 'botanical-wood'
+  | 'podium-daylight'
+  | 'slate-gold-led'
+  | 'neon-reflection'
+  | 'water-splash'
+  | 'urban-lifestyle'
   | 'custom';
-
-export type EngineMode = 'local' | 'gemini';
-
-export type BadgePosition = 'bottom-start' | 'bottom-end' | 'top-end';
-
-export interface AspectRatioSpec {
-  key: AspectRatioKey;
-  width: number;
-  height: number;
-  labelAr: string;
-  labelEn: string;
-  platformAr: string;
-  platformEn: string;
-}
 
 export interface StudioPreset {
   id: PresetId;
@@ -32,7 +29,17 @@ export interface StudioPreset {
   tagAr: string;
   tagEn: string;
   swatchColors: [string, string, string];
-  aiScenePrompt: string;
+}
+
+export interface AspectRatioSpec {
+  key: AspectRatioKey;
+  labelAr: string;
+  labelEn: string;
+  platformAr: string;
+  platformEn: string;
+  width: number;
+  height: number;
+  cssRatio: string;
 }
 
 export interface BrandConfig {
@@ -40,21 +47,25 @@ export interface BrandConfig {
   storeName: string;
   tagline: string;
   logoDataUrl: string | null;
-  position: BadgePosition;
+  position: 'bottom-start' | 'bottom-end' | 'top-start';
 }
 
 export interface ProcessingProgress {
-  stage: 'idle' | 'isolating' | 'compositing' | 'gemini' | 'done' | 'error';
+  stage: 'idle' | 'isolating' | 'generating_scene' | 'compositing' | 'done';
   percent: number;
   messageAr: string;
   messageEn: string;
 }
 
 export interface StudioRenderResult {
+  id: string;
   finalDataUrl: string;
   isolatedCutoutDataUrl: string | null;
   engineUsed: EngineMode;
   usedFallbackMatting: boolean;
+  layoutUsed: ShowcaseLayout;
+  presetUsed: PresetId;
   width: number;
   height: number;
+  createdAt: number;
 }

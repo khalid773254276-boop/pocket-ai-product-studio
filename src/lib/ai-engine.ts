@@ -1,4 +1,8 @@
-import { ASPECT_RATIOS, STUDIO_PRESETS } from '@/lib/i18n';
+import {
+  ASPECT_RATIOS,
+  PRODUCT_CATEGORIES,
+  STUDIO_PRESETS,
+} from '@/lib/i18n';
 import {
   frameGeneratedImageWithBrand,
   loadImageElement,
@@ -11,6 +15,8 @@ import {
   Language,
   PresetId,
   ProcessingProgress,
+  ProductCategory,
+  ShowcaseLayout,
   StudioRenderResult,
 } from '@/types/studio';
 
@@ -20,6 +26,9 @@ interface RunPipelineParams {
   engineMode: EngineMode;
   geminiApiKey: string;
   presetId: PresetId;
+  layout: ShowcaseLayout;
+  category: ProductCategory;
+  badgeText: string;
   customPrompt: string;
   aspectRatio: AspectRatioKey;
   brand: BrandConfig;
@@ -33,7 +42,7 @@ function clampByte(value: number): number {
   return Math.round(value);
 }
 
-function colorDistance(
+function colorDistSq(
   r1: number,
   g1: number,
   b1: number,
@@ -44,62 +53,75 @@ function colorDistance(
   const dr = r1 - r2;
   const dg = g1 - g2;
   const db = b1 - b2;
-  return Math.sqrt(dr * dr * 0.299 + dg * dg * 0.587 + db * db * 0.114);
+  return dr * dr * 0.3 + dg * dg * 0.59 + db * db * 0.11;
 }
 
-function sampleBorderBackgroundColor(
+interface ColorCluster {
+  r: number;
+  g: number;
+  b: number;
+}
+
+function buildBorderColorClusters(
   data: Uint8ClampedArray,
-  width: number,
-  height: number
-): { r: number; g: number; b: number } {
-  const samples: Array<{ r: number; g: number; b: number }> = [];
-  const stepX = Math.max(1, Math.floor(width / 24));
-  const stepY = Math.max(1, Math.floor(height / 24));
+  w: number,
+  h: number
+): ColorCluster[] {
+  const clusters: ColorCluster[] = [];
+  const mergeThreshSq = 26 * 26;
 
-  for (let x = 0; x < width; x += stepX) {
-    const topIdx = x * 4;
-    const botIdx = ((height - 1) * width + x) * 4;
-    samples.push({ r: data[topIdx], g: data[topIdx + 1], b: data[topIdx + 2] });
-    samples.push({ r: data[botIdx], g: data[botIdx + 1], b: data[botIdx + 2] });
-  }
-
-  for (let y = 0; y < height; y += stepY) {
-    const leftIdx = (y * width) * 4;
-    const rightIdx = (y * width + (width - 1)) * 4;
-    samples.push({
-      r: data[leftIdx],
-      g: data[leftIdx + 1],
-      b: data[leftIdx + 2],
-    });
-    samples.push({
-      r: data[rightIdx],
-      g: data[rightIdx + 1],
-      b: data[rightIdx + 2],
-    });
-  }
-
-  if (samples.length === 0) {
-    return { r: 240, g: 240, b: 240 };
-  }
-
-  let sumR = 0;
-  let sumG = 0;
-  let sumB = 0;
-  for (const s of samples) {
-    sumR += s.r;
-    sumG += s.g;
-    sumB += s.b;
-  }
-
-  return {
-    r: sumR / samples.length,
-    g: sumG / samples.length,
-    b: sumB / samples.length,
+  const addSample = (r: number, g: number, b: number) => {
+    for (let i = 0; i < clusters.length; i++) {
+      const c = clusters[i];
+      if (colorDistSq(r, g, b, c.r, c.g, c.b) < mergeThreshSq) {
+        c.r = (c.r + r) * 0.5;
+        c.g = (c.g + g) * 0.5;
+        c.b = (c.b + b) * 0.5;
+        return;
+      }
+    }
+    if (clusters.length < 36) {
+      clusters.push({ r, g, b });
+    }
   };
+
+  const stepX = Math.max(1, Math.floor(w / 40));
+  const stepY = Math.max(1, Math.floor(h / 40));
+  const inset = Math.max(2, Math.floor(Math.min(w, h) * 0.02));
+
+  for (let x = 0; x < w; x += stepX) {
+    const t = (inset * w + x) * 4;
+    const b = ((h - 1 - inset) * w + x) * 4;
+    addSample(data[t], data[t + 1], data[t + 2]);
+    addSample(data[b], data[b + 1], data[b + 2]);
+  }
+  for (let y = 0; y < h; y += stepY) {
+    const l = (y * w + inset) * 4;
+    const r = (y * w + (w - 1 - inset)) * 4;
+    addSample(data[l], data[l + 1], data[l + 2]);
+    addSample(data[r], data[r + 1], data[r + 2]);
+  }
+
+  return clusters;
 }
 
-function smartLocalMattingFallback(img: HTMLImageElement): HTMLCanvasElement {
-  const maxDim = 1024;
+function minClusterDistSq(
+  r: number,
+  g: number,
+  b: number,
+  clusters: ColorCluster[]
+): number {
+  let best = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < clusters.length; i++) {
+    const c = clusters[i];
+    const d = colorDistSq(r, g, b, c.r, c.g, c.b);
+    if (d < best) best = d;
+  }
+  return best;
+}
+
+function smartMultiClusterMatting(img: HTMLImageElement): HTMLCanvasElement {
+  const maxDim = 960;
   const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
   const w = Math.max(1, Math.round(img.width * scale));
   const h = Math.max(1, Math.round(img.height * scale));
@@ -116,54 +138,59 @@ function smartLocalMattingFallback(img: HTMLImageElement): HTMLCanvasElement {
   const imageData = ctx.getImageData(0, 0, w, h);
   const data = imageData.data;
 
-  const bg = sampleBorderBackgroundColor(data, w, h);
-  const totalPixels = w * h;
-  const visited = new Uint8Array(totalPixels);
-  const bgMask = new Uint8Array(totalPixels);
-  const queue = new Int32Array(totalPixels);
+  const bgClusters = buildBorderColorClusters(data, w, h);
+  const total = w * h;
+  const visited = new Uint8Array(total);
+  const bgMask = new Uint8Array(total);
+  const queue = new Int32Array(total);
   let head = 0;
   let tail = 0;
 
-  const isBgCandidate = (idx: number): boolean => {
+  const bgThresholdSq = 34 * 34;
+
+  const isBackgroundPixel = (idx: number): boolean => {
+    const cx = idx % w;
+    const cy = (idx - cx) / w;
+    // Protect inner core slightly against aggressive flood-fill bleed
+    const nx = Math.abs(cx - w * 0.5) / (w * 0.5);
+    const ny = Math.abs(cy - h * 0.5) / (h * 0.5);
+    const radial = Math.sqrt(nx * nx + ny * ny);
+    const effectiveThresh = radial < 0.36 ? 20 * 20 : bgThresholdSq;
+
     const p = idx * 4;
-    const dist = colorDistance(
-      data[p],
-      data[p + 1],
-      data[p + 2],
-      bg.r,
-      bg.g,
-      bg.b
+    return (
+      minClusterDistSq(data[p], data[p + 1], data[p + 2], bgClusters) <
+      effectiveThresh
     );
-    return dist < 58;
   };
 
   for (let x = 0; x < w; x++) {
-    const topIdx = x;
-    const botIdx = (h - 1) * w + x;
-    if (!visited[topIdx] && isBgCandidate(topIdx)) {
-      visited[topIdx] = 1;
-      bgMask[topIdx] = 1;
-      queue[tail++] = topIdx;
+    const top = x;
+    const bot = (h - 1) * w + x;
+    if (!visited[top] && isBackgroundPixel(top)) {
+      visited[top] = 1;
+      bgMask[top] = 1;
+      queue[tail++] = top;
     }
-    if (!visited[botIdx] && isBgCandidate(botIdx)) {
-      visited[botIdx] = 1;
-      bgMask[botIdx] = 1;
-      queue[tail++] = botIdx;
+    if (!visited[bot] && isBackgroundPixel(bot)) {
+      visited[bot] = 1;
+      bgMask[bot] = 1;
+      queue[tail++] = bot;
     }
   }
 
   for (let y = 0; y < h; y++) {
-    const leftIdx = y * w;
-    const rightIdx = y * w + (w - 1);
-    if (!visited[leftIdx] && isBgCandidate(leftIdx)) {
-      visited[leftIdx] = 1;
-      bgMask[leftIdx] = 1;
-      queue[tail++] = leftIdx;
+    const left = y * w;
+    const right = y * w + (w - 1);
+    if (!visited[left] && isBackgroundPixel(left)) {
+      visited[left] = 1;
+      bgMask[left] = 1;
+      queue[tail++] = left;
     }
-    if (!visited[rightIdx] && isBgCandidate(rightIdx)) {
-      visited[rightIdx] = 1;
-      bgMask[rightIdx] = 1;
-      queue[tail++] = rightIdx;
+    if (!visited[right] && isBackgroundPixel(right)) {
+      visited[right] = 1;
+      bgMask[right] = 1;
+      queue[tail++] = right;
     }
   }
 
@@ -172,77 +199,98 @@ function smartLocalMattingFallback(img: HTMLImageElement): HTMLCanvasElement {
     const cx = curr % w;
     const cy = (curr - cx) / w;
 
-    const neighbors = [
-      cy > 0 ? curr - w : -1,
-      cy < h - 1 ? curr + w : -1,
-      cx > 0 ? curr - 1 : -1,
-      cx < w - 1 ? curr + 1 : -1,
-    ];
+    const n0 = cy > 0 ? curr - w : -1;
+    const n1 = cy < h - 1 ? curr + w : -1;
+    const n2 = cx > 0 ? curr - 1 : -1;
+    const n3 = cx < w - 1 ? curr + 1 : -1;
 
-    for (let i = 0; i < neighbors.length; i++) {
-      const nIdx = neighbors[i];
-      if (nIdx >= 0 && !visited[nIdx]) {
-        visited[nIdx] = 1;
-        if (isBgCandidate(nIdx)) {
-          bgMask[nIdx] = 1;
-          queue[tail++] = nIdx;
-        }
+    if (n0 >= 0 && !visited[n0]) {
+      visited[n0] = 1;
+      if (isBackgroundPixel(n0)) {
+        bgMask[n0] = 1;
+        queue[tail++] = n0;
+      }
+    }
+    if (n1 >= 0 && !visited[n1]) {
+      visited[n1] = 1;
+      if (isBackgroundPixel(n1)) {
+        bgMask[n1] = 1;
+        queue[tail++] = n1;
+      }
+    }
+    if (n2 >= 0 && !visited[n2]) {
+      visited[n2] = 1;
+      if (isBackgroundPixel(n2)) {
+        bgMask[n2] = 1;
+        queue[tail++] = n2;
+      }
+    }
+    if (n3 >= 0 && !visited[n3]) {
+      visited[n3] = 1;
+      if (isBackgroundPixel(n3)) {
+        bgMask[n3] = 1;
+        queue[tail++] = n3;
       }
     }
   }
 
-  const rawAlpha = new Float32Array(totalPixels);
-  for (let i = 0; i < totalPixels; i++) {
+  // Shave residual floor speckles and soften edges
+  const rawAlpha = new Float32Array(total);
+  for (let i = 0; i < total; i++) {
     if (bgMask[i]) {
       rawAlpha[i] = 0;
       continue;
     }
     const p = i * 4;
-    const dist = colorDistance(
-      data[p],
-      data[p + 1],
-      data[p + 2],
-      bg.r,
-      bg.g,
-      bg.b
-    );
-    if (dist < 22) {
+    const dSq = minClusterDistSq(data[p], data[p + 1], data[p + 2], bgClusters);
+    if (dSq < 22 * 22) {
       rawAlpha[i] = 0;
-    } else if (dist < 54) {
-      rawAlpha[i] = (dist - 22) / 32;
+    } else if (dSq < 36 * 36) {
+      rawAlpha[i] = (Math.sqrt(dSq) - 22) / 14;
     } else {
       rawAlpha[i] = 1;
     }
   }
 
-  const smoothAlpha = new Float32Array(totalPixels);
+  // Morphological erosion on weak border halo + 3x3 feather
+  const finalAlpha = new Float32Array(total);
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const idx = y * w + x;
+      if (rawAlpha[idx] === 0) {
+        finalAlpha[idx] = 0;
+        continue;
+      }
       let sum = 0;
       let count = 0;
+      let zeroNeighbors = 0;
       for (let dy = -1; dy <= 1; dy++) {
         const ny = y + dy;
         if (ny < 0 || ny >= h) continue;
         for (let dx = -1; dx <= 1; dx++) {
           const nx = x + dx;
           if (nx < 0 || nx >= w) continue;
-          sum += rawAlpha[ny * w + nx];
+          const v = rawAlpha[ny * w + nx];
+          if (v === 0) zeroNeighbors++;
+          sum += v;
           count++;
         }
       }
-      const avg = sum / Math.max(1, count);
-      smoothAlpha[idx] = avg < 0.14 ? 0 : avg;
+      if (zeroNeighbors >= 5) {
+        finalAlpha[idx] = 0;
+      } else {
+        const avg = sum / Math.max(1, count);
+        finalAlpha[idx] = avg < 0.2 ? 0 : avg;
+      }
     }
   }
 
-  for (let i = 0; i < totalPixels; i++) {
+  for (let i = 0; i < total; i++) {
     const p = i * 4;
-    const a = smoothAlpha[i];
     data[p] = clampByte(data[p] * 1.03);
     data[p + 1] = clampByte(data[p + 1] * 1.03);
     data[p + 2] = clampByte(data[p + 2] * 1.03);
-    data[p + 3] = clampByte(a * 255);
+    data[p + 3] = clampByte(finalAlpha[i] * 255);
   }
 
   ctx.putImageData(imageData, 0, 0);
@@ -255,9 +303,9 @@ async function isolateProductLocally(
 ): Promise<{ cutoutCanvas: HTMLCanvasElement; usedFallback: boolean }> {
   onProgress({
     stage: 'isolating',
-    percent: 24,
-    messageAr: 'جاري قص المنتج وعزل الخلفية بدقة على الهاتف...',
-    messageEn: 'Isolating product subject locally on device...',
+    percent: 25,
+    messageAr: 'جاري عزل المنتج وتنظيف الحواف بدقة...',
+    messageEn: 'Isolating product subject and cleaning edges...',
   });
 
   const img = await loadImageElement(sourceDataUrl);
@@ -266,27 +314,24 @@ async function isolateProductLocally(
     const imglyModule = await import('@imgly/background-removal');
     const removeBackground = imglyModule.removeBackground;
 
-    onProgress({
-      stage: 'isolating',
-      percent: 45,
-      messageAr: 'جاري تحليل حواف المنتج بدقة...',
-      messageEn: 'Refining product edges...',
-    });
-
-    const cutoutBlob = await removeBackground(sourceDataUrl, {
-      progress: (_key: string, current: number, total: number) => {
-        if (total > 0) {
-          const ratio = Math.max(0, Math.min(1, current / total));
-          const pct = 28 + Math.round(ratio * 28);
-          onProgress({
-            stage: 'isolating',
-            percent: pct,
-            messageAr: 'جاري عزل المنتج بدون إرسال الصورة للخادم...',
-            messageEn: 'Segmenting product offline...',
-          });
-        }
-      },
-    });
+    const cutoutBlob = await Promise.race([
+      removeBackground(sourceDataUrl, {
+        progress: (_key: string, current: number, total: number) => {
+          if (total > 0) {
+            const pct = 28 + Math.round((current / total) * 28);
+            onProgress({
+              stage: 'isolating',
+              percent: pct,
+              messageAr: 'جاري قص المنتج بدقة عالية محلياً...',
+              messageEn: 'Segmenting product offline...',
+            });
+          }
+        },
+      }),
+      new Promise<never>((_, reject) =>
+        window.setTimeout(() => reject(new Error('Segmentation timeout')), 14000)
+      ),
+    ]);
 
     const blobUrl = URL.createObjectURL(cutoutBlob);
     try {
@@ -295,9 +340,7 @@ async function isolateProductLocally(
       canvas.width = cutoutImg.width;
       canvas.height = cutoutImg.height;
       const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        throw new Error('Failed to create cutout canvas context.');
-      }
+      if (!ctx) throw new Error('Cutout context failed.');
       ctx.drawImage(cutoutImg, 0, 0);
       return { cutoutCanvas: canvas, usedFallback: false };
     } finally {
@@ -306,40 +349,75 @@ async function isolateProductLocally(
   } catch {
     onProgress({
       stage: 'isolating',
-      percent: 52,
-      messageAr: 'جاري تطبيق العزل المحلي السريع وتنعيم الحواف...',
-      messageEn: 'Applying fast local edge matting...',
+      percent: 54,
+      messageAr: 'جاري تطبيق العزل الذكي متعدد الطبقات وقص الهوامش...',
+      messageEn: 'Applying multi-cluster cutout & auto-trim...',
     });
-    const fallbackCanvas = smartLocalMattingFallback(img);
+    const fallbackCanvas = smartMultiClusterMatting(img);
     return { cutoutCanvas: fallbackCanvas, usedFallback: true };
   }
 }
 
 function buildGeminiScenePrompt(params: {
   presetId: PresetId;
+  layout: ShowcaseLayout;
+  category: ProductCategory;
+  badgeText: string;
   customPrompt: string;
   aspectRatio: AspectRatioKey;
   lang: Language;
 }): string {
-  const { presetId, customPrompt, aspectRatio, lang } = params;
+  const {
+    presetId,
+    layout,
+    category,
+    badgeText,
+    customPrompt,
+    aspectRatio,
+    lang,
+  } = params;
+
   const spec = ASPECT_RATIOS[aspectRatio];
   const preset = STUDIO_PRESETS.find((p) => p.id === presetId);
+  const catSpec =
+    PRODUCT_CATEGORIES.find((c) => c.id === category) ?? PRODUCT_CATEGORIES[0];
 
-  const moodDescription =
+  const sceneMood =
     presetId === 'custom'
       ? customPrompt.trim()
-      : lang === 'ar'
-        ? `${preset?.titleAr ?? ''} - ${preset?.subtitleAr ?? ''}`
-        : `${preset?.titleEn ?? ''} - ${preset?.subtitleEn ?? ''}`;
+      : `${preset?.titleEn ?? ''} (${preset?.subtitleEn ?? ''})`;
+
+  const resolvedBadge =
+    badgeText.trim() ||
+    (lang === 'ar' ? catSpec.defaultBadgeAr : catSpec.defaultBadgeEn);
+
+  const layoutInstructions =
+    layout === 'bento'
+      ? [
+          'Create a modern 5-panel commercial e-commerce Bento collage infographic poster separated by crisp thin white borders.',
+          'Panel 1 (Top-Left): Dramatic studio hero shot of the exact product with dynamic water splash or glowing rim lighting.',
+          'Panel 2 (Top-Right): Architectural studio podium or natural rock golden-hour presentation of the exact product.',
+          'Panel 3 (Bottom-Left): Extreme macro close-up photography of the product surface texture and stitching/material quality.',
+          'Panel 4 (Bottom-Center): Dynamic flexibility/performance demonstration shot with subtle glowing motion accents.',
+          'Panel 5 (Bottom-Right): Real-world lifestyle shot showing the exact product being worn or used naturally in a modern setting.',
+        ].join(' ')
+      : layout === 'loupe'
+        ? [
+            `Create a dramatic single-frame commercial advertisement poster in a ${sceneMood} environment.`,
+            'Include a clean circular zoomed-in macro detail loupe inset in the upper corner highlighting the material texture.',
+            `Include a sleek glowing modern shield badge reading "${resolvedBadge}".`,
+          ].join(' ')
+        : [
+            `Place the exact uploaded product as the hero centerpiece in a high-end commercial ${sceneMood} studio scene.`,
+            'Add realistic floor contact shadows, surface reflections, and balanced commercial rim lighting. No text overlays.',
+          ].join(' ');
 
   return [
-    'You are an elite commercial product photographer and studio retoucher.',
-    'Keep the uploaded product 100% faithful in shape, label, color, texture, and proportions.',
-    'Do not alter, distort, or hallucinate branding on the product itself.',
-    `Place the product naturally into a high-end commercial studio scene (${moodDescription}).`,
-    `Target framing aspect ratio: ${aspectRatio} (${spec.width}x${spec.height}).`,
-    'Add realistic contact shadows, subtle surface reflections, and balanced studio key/rim lighting.',
-    'Output a clean, sharp, advertisement-ready photograph with no text overlays or watermarks.',
+    'You are an elite commercial e-commerce photographer and art director.',
+    'Keep the uploaded product 100% faithful in shape, colors, stitching, logo/label, and proportions.',
+    `Product domain: ${catSpec.labelEn}.`,
+    layoutInstructions,
+    `Target aspect ratio: ${aspectRatio} (${spec.width}x${spec.height}).`,
   ].join(' ');
 }
 
@@ -358,6 +436,9 @@ async function generateWithGeminiByok(params: {
   apiKey: string;
   sourceDataUrl: string;
   presetId: PresetId;
+  layout: ShowcaseLayout;
+  category: ProductCategory;
+  badgeText: string;
   customPrompt: string;
   aspectRatio: AspectRatioKey;
   lang: Language;
@@ -367,6 +448,9 @@ async function generateWithGeminiByok(params: {
     apiKey,
     sourceDataUrl,
     presetId,
+    layout,
+    category,
+    badgeText,
     customPrompt,
     aspectRatio,
     lang,
@@ -376,13 +460,16 @@ async function generateWithGeminiByok(params: {
   onProgress({
     stage: 'generating_scene',
     percent: 48,
-    messageAr: 'جاري إرسال الصورة إلى Gemini AI لبناء مشهد إعلاني واقعي...',
+    messageAr: 'جاري إخراج التصميم الإعلاني الاحترافي عبر Gemini AI...',
     messageEn: 'Generating studio scene with Gemini AI...',
   });
 
   const { mimeType, base64Data } = parseDataUrl(sourceDataUrl);
   const promptText = buildGeminiScenePrompt({
     presetId,
+    layout,
+    category,
+    badgeText,
     customPrompt,
     aspectRatio,
     lang,
@@ -427,7 +514,7 @@ async function generateWithGeminiByok(params: {
         detail = errJson.error.message;
       }
     } catch {
-      // Keep HTTP status fallback
+      // Keep status
     }
     throw new Error(`Gemini API Error: ${detail}`);
   }
@@ -469,6 +556,9 @@ export async function runHybridStudioPipeline(
     engineMode,
     geminiApiKey,
     presetId,
+    layout,
+    category,
+    badgeText,
     customPrompt,
     aspectRatio,
     brand,
@@ -483,6 +573,9 @@ export async function runHybridStudioPipeline(
       apiKey: geminiApiKey,
       sourceDataUrl,
       presetId,
+      layout,
+      category,
+      badgeText,
       customPrompt,
       aspectRatio,
       lang,
@@ -491,7 +584,7 @@ export async function runHybridStudioPipeline(
 
     onProgress({
       stage: 'compositing',
-      percent: 84,
+      percent: 86,
       messageAr: 'جاري ضبط المقاس وإضافة هوية المتجر...',
       messageEn: 'Framing output and applying brand identity...',
     });
@@ -506,17 +599,21 @@ export async function runHybridStudioPipeline(
     onProgress({
       stage: 'done',
       percent: 100,
-      messageAr: 'اكتمل تجهيز الصورة الإعلانية بنجاح',
+      messageAr: 'اكتمل التصميم الإعلاني بنجاح',
       messageEn: 'Studio advertisement ready',
     });
 
     return {
+      id: `render-${Date.now()}`,
       finalDataUrl: framed.dataUrl,
       isolatedCutoutDataUrl: cachedCutoutDataUrl,
       engineUsed: 'gemini',
       usedFallbackMatting: false,
+      layoutUsed: layout,
+      presetUsed: presetId,
       width: framed.width,
       height: framed.height,
+      createdAt: Date.now(),
     };
   }
 
@@ -528,7 +625,7 @@ export async function runHybridStudioPipeline(
     onProgress({
       stage: 'isolating',
       percent: 45,
-      messageAr: 'جاري استخدام قص المنتج المحفوظ لتسريع النتيجة...',
+      messageAr: 'جاري استخدام قص المنتج المحفوظ لإخراج التصميم...',
       messageEn: 'Reusing cached product cutout...',
     });
     cutoutCanvas = await loadImageElement(cachedCutoutDataUrl).then((img) => {
@@ -549,14 +646,17 @@ export async function runHybridStudioPipeline(
 
   onProgress({
     stage: 'generating_scene',
-    percent: 72,
-    messageAr: 'جاري تركيب المنتج في مشهد الاستوديو والإضاءة...',
-    messageEn: 'Compositing studio backdrop and lighting...',
+    percent: 76,
+    messageAr: 'جاري بناء اللوحات الإعلانية والإضاءة الاحترافية...',
+    messageEn: 'Building commercial layout and lighting...',
   });
 
   const scene = await renderStudioScene({
     cutoutCanvas,
     presetId,
+    layout,
+    category,
+    badgeText,
     customPrompt,
     aspectRatio,
     brand,
@@ -566,16 +666,20 @@ export async function runHybridStudioPipeline(
   onProgress({
     stage: 'done',
     percent: 100,
-    messageAr: 'تم توليد الصورة الإعلانية جاهزة للتحميل',
+    messageAr: 'تم إخراج التصميم الإعلاني بنجاح',
     messageEn: 'Studio render complete',
   });
 
   return {
+    id: `render-${Date.now()}`,
     finalDataUrl: scene.dataUrl,
     isolatedCutoutDataUrl: cutoutDataUrl,
     engineUsed: 'local',
     usedFallbackMatting: usedFallback,
+    layoutUsed: layout,
+    presetUsed: presetId,
     width: scene.width || spec.width,
     height: scene.height || spec.height,
+    createdAt: Date.now(),
   };
 }

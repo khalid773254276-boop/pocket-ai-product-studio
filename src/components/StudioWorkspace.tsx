@@ -10,8 +10,11 @@ import {
   Globe,
   KeyRound,
   Layers,
+  LayoutGrid,
   RefreshCw,
+  ScanSearch,
   Share2,
+  ShieldCheck,
   Sparkles,
   Store,
   Upload,
@@ -22,7 +25,13 @@ import BeforeAfterSlider from '@/components/BeforeAfterSlider';
 import TrojanDemoModal from '@/components/TrojanDemoModal';
 import { runHybridStudioPipeline } from '@/lib/ai-engine';
 import { normalizeUploadFileForBrowser } from '@/lib/heic-converter';
-import { ASPECT_RATIOS, STUDIO_PRESETS, UI_COPY } from '@/lib/i18n';
+import {
+  ASPECT_RATIOS,
+  PRODUCT_CATEGORIES,
+  SHOWCASE_LAYOUTS,
+  STUDIO_PRESETS,
+  UI_COPY,
+} from '@/lib/i18n';
 import {
   AspectRatioKey,
   BrandConfig,
@@ -30,6 +39,8 @@ import {
   Language,
   PresetId,
   ProcessingProgress,
+  ProductCategory,
+  ShowcaseLayout,
   StudioRenderResult,
 } from '@/types/studio';
 
@@ -58,8 +69,11 @@ export default function StudioWorkspace() {
     null
   );
 
+  const [category, setCategory] = useState<ProductCategory>('footwear');
+  const [layout, setLayout] = useState<ShowcaseLayout>('bento');
   const [aspectRatio, setAspectRatio] = useState<AspectRatioKey>('1:1');
-  const [presetId, setPresetId] = useState<PresetId>('marble-gold');
+  const [presetId, setPresetId] = useState<PresetId>('podium-daylight');
+  const [badgeText, setBadgeText] = useState<string>('');
   const [customPrompt, setCustomPrompt] = useState<string>('');
 
   const [isPreparingFile, setIsPreparingFile] = useState<boolean>(false);
@@ -71,6 +85,7 @@ export default function StudioWorkspace() {
     messageEn: '',
   });
   const [result, setResult] = useState<StudioRenderResult | null>(null);
+  const [historyItems, setHistoryItems] = useState<StudioRenderResult[]>([]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
@@ -127,7 +142,7 @@ export default function StudioWorkspace() {
         setLang(savedLang);
       }
     } catch {
-      // Ignore storage access errors in restricted modes
+      // Ignore storage access errors
     }
   }, []);
 
@@ -177,25 +192,26 @@ export default function StudioWorkspace() {
 
   const executeStudioRender = useCallback(
     async (options?: {
-      overrideSource?: string;
-      overrideCutout?: string | null;
+      overrideLayout?: ShowcaseLayout;
+      overridePreset?: PresetId;
       overrideEngine?: EngineMode;
     }) => {
-      const activeSource = options?.overrideSource ?? sourceDataUrl;
-      const activeCutout =
-        options?.overrideCutout !== undefined
-          ? options.overrideCutout
-          : cachedCutoutDataUrl;
+      const activeLayout = options?.overrideLayout ?? layout;
+      const activePreset = options?.overridePreset ?? presetId;
       const activeEngine = options?.overrideEngine ?? engineMode;
+
+      if (options?.overrideLayout) setLayout(options.overrideLayout);
+      if (options?.overridePreset) setPresetId(options.overridePreset);
+      if (options?.overrideEngine) setEngineMode(options.overrideEngine);
 
       setErrorMsg(null);
 
-      if (!activeSource) {
+      if (!sourceDataUrl) {
         setErrorMsg(copy.errorNoImage);
         return;
       }
 
-      if (presetId === 'custom' && !customPrompt.trim()) {
+      if (activePreset === 'custom' && !customPrompt.trim()) {
         setErrorMsg(copy.errorNoCustomPrompt);
         return;
       }
@@ -216,11 +232,14 @@ export default function StudioWorkspace() {
 
       try {
         const rendered = await runHybridStudioPipeline({
-          sourceDataUrl: activeSource,
-          cachedCutoutDataUrl: activeCutout,
+          sourceDataUrl,
+          cachedCutoutDataUrl,
           engineMode: activeEngine,
           geminiApiKey,
-          presetId,
+          presetId: activePreset,
+          layout: activeLayout,
+          category,
+          badgeText,
           customPrompt,
           aspectRatio,
           brand,
@@ -229,6 +248,8 @@ export default function StudioWorkspace() {
         });
 
         setResult(rendered);
+        setHistoryItems((prev) => [rendered, ...prev.slice(0, 7)]);
+
         if (rendered.isolatedCutoutDataUrl) {
           setCachedCutoutDataUrl(rendered.isolatedCutoutDataUrl);
         }
@@ -253,8 +274,10 @@ export default function StudioWorkspace() {
     },
     [
       aspectRatio,
+      badgeText,
       brand,
       cachedCutoutDataUrl,
+      category,
       copy.errorNoApiKey,
       copy.errorNoCustomPrompt,
       copy.errorNoImage,
@@ -262,6 +285,7 @@ export default function StudioWorkspace() {
       engineMode,
       geminiApiKey,
       lang,
+      layout,
       presetId,
       sourceDataUrl,
     ]
@@ -295,6 +319,7 @@ export default function StudioWorkspace() {
       replaceSourceUrl(objectUrl);
       setCachedCutoutDataUrl(null);
       setResult(null);
+      setHistoryItems([]);
     } catch (err) {
       replaceSourceUrl(null);
       setCachedCutoutDataUrl(null);
@@ -315,7 +340,7 @@ export default function StudioWorkspace() {
     if (!result?.finalDataUrl) return;
     const link = document.createElement('a');
     link.href = result.finalDataUrl;
-    link.download = `pocket-studio-${presetId}-${aspectRatio.replace(':', 'x')}.png`;
+    link.download = `pocket-studio-${layout}-${presetId}-${aspectRatio.replace(':', 'x')}.png`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -329,7 +354,7 @@ export default function StudioWorkspace() {
       const blob = await res.blob();
       const file = new File(
         [blob],
-        `pocket-studio-${aspectRatio.replace(':', 'x')}.png`,
+        `pocket-studio-${layout}-${aspectRatio.replace(':', 'x')}.png`,
         { type: 'image/png' }
       );
 
@@ -345,7 +370,7 @@ export default function StudioWorkspace() {
         return;
       }
     } catch {
-      // Fallback to download when Web Share file API is unavailable or cancelled
+      // Fallback to download
     }
     handleDownload();
   };
@@ -510,9 +535,7 @@ export default function StudioWorkspace() {
           <div className="flex flex-col items-center justify-center rounded-2xl border border-champagne-500/30 bg-obsidian-950/80 px-4 py-10 text-center">
             <RefreshCw className="h-6 w-6 animate-spin text-champagne-400" />
             <p className="mt-3 text-xs font-semibold text-champagne-300">
-              {lang === 'ar'
-                ? 'جاري تجهيز الصورة...'
-                : 'Preparing image...'}
+              {lang === 'ar' ? 'جاري تجهيز الصورة...' : 'Preparing image...'}
             </p>
           </div>
         ) : !sourceDataUrl ? (
@@ -580,11 +603,11 @@ export default function StudioWorkspace() {
               </div>
             </div>
 
-            <div className="relative flex max-h-[340px] w-full items-center justify-center overflow-hidden rounded-2xl border border-ivory-100/10 bg-obsidian-950 p-3">
+            <div className="relative flex max-h-[280px] w-full items-center justify-center overflow-hidden rounded-2xl border border-ivory-100/10 bg-obsidian-950 p-3">
               <img
                 src={sourceDataUrl}
                 alt="Uploaded product"
-                className="max-h-[310px] w-auto max-w-full rounded-xl object-contain"
+                className="max-h-[250px] w-auto max-w-full rounded-xl object-contain"
               />
             </div>
           </div>
@@ -597,6 +620,89 @@ export default function StudioWorkspace() {
           </div>
         )}
 
+        {/* Step 1: Product Category & Modern Showcase Layout */}
+        <div className="mt-5">
+          <h2 className="font-heading mb-2.5 text-xs font-bold tracking-wide text-ivory-200 sm:text-sm">
+            {copy.stepCategoryTitle}
+          </h2>
+
+          <div className="flex gap-1.5 overflow-x-auto pb-1.5">
+            {PRODUCT_CATEGORIES.map((cat) => {
+              const active = category === cat.id;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => setCategory(cat.id)}
+                  className={`shrink-0 rounded-full border px-3 py-1.5 text-xs font-bold transition ${
+                    active
+                      ? 'border-champagne-400 bg-champagne-500/20 text-champagne-300'
+                      : 'border-ivory-100/10 bg-obsidian-850 text-ivory-300 hover:border-champagne-500/30'
+                  }`}
+                >
+                  {lang === 'ar' ? cat.labelAr : cat.labelEn}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-3">
+            {SHOWCASE_LAYOUTS.map((item) => {
+              const active = layout === item.id;
+              const Icon =
+                item.id === 'bento'
+                  ? LayoutGrid
+                  : item.id === 'loupe'
+                    ? ScanSearch
+                    : Sparkles;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => setLayout(item.id)}
+                  className={`flex flex-col items-start rounded-2xl border p-3 text-start transition ${
+                    active
+                      ? 'border-champagne-400 bg-gradient-to-br from-champagne-500/20 to-obsidian-800 shadow-goldGlow'
+                      : 'border-ivory-100/10 bg-obsidian-850/80 hover:border-champagne-500/35'
+                  }`}
+                >
+                  <div className="flex w-full items-center justify-between">
+                    <Icon className="h-4 w-4 text-champagne-400" />
+                    <span className="rounded-md bg-obsidian-950/90 px-1.5 py-0.5 text-[9px] font-semibold text-champagne-300">
+                      {lang === 'ar' ? item.badgeAr : item.badgeEn}
+                    </span>
+                  </div>
+                  <span className="mt-2 text-xs font-bold text-ivory-100">
+                    {lang === 'ar' ? item.titleAr : item.titleEn}
+                  </span>
+                  <span className="mt-0.5 line-clamp-2 text-[10px] leading-relaxed text-ivory-400">
+                    {lang === 'ar' ? item.descAr : item.descEn}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {(layout === 'bento' || layout === 'loupe') && (
+            <div className="mt-2.5">
+              <div className="relative flex items-center">
+                <ShieldCheck className="pointer-events-none absolute start-3 h-4 w-4 text-champagne-400" />
+                <input
+                  type="text"
+                  value={badgeText}
+                  disabled={isBusy}
+                  onChange={(e) => setBadgeText(e.target.value)}
+                  placeholder={copy.badgeInputPlaceholder}
+                  className="h-10 w-full rounded-xl border border-ivory-100/10 bg-obsidian-950 pe-3 ps-9 text-xs text-ivory-100 placeholder:text-ivory-400/50 focus:border-champagne-400 focus:outline-none"
+                />
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Step 2: Aspect Ratio */}
         <div className="mt-5">
           <div className="mb-2.5 flex items-center justify-between">
             <h2 className="font-heading text-xs font-bold tracking-wide text-ivory-200 sm:text-sm">
@@ -608,7 +714,7 @@ export default function StudioWorkspace() {
             </span>
           </div>
           <div className="grid grid-cols-3 gap-2">
-            {(['1:1', '9:16', '4:5'] as AspectRatioKey[]).map((key) => {
+            {(['1:1', '4:5', '9:16'] as AspectRatioKey[]).map((key) => {
               const spec = ASPECT_RATIOS[key];
               const active = aspectRatio === key;
               return (
@@ -635,6 +741,7 @@ export default function StudioWorkspace() {
           </div>
         </div>
 
+        {/* Step 3: Scene Presets */}
         <div className="mt-5">
           <h2 className="font-heading mb-2.5 text-xs font-bold tracking-wide text-ivory-200 sm:text-sm">
             {copy.stepPresetTitle}
@@ -655,11 +762,9 @@ export default function StudioWorkspace() {
                   }`}
                 >
                   <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="truncate text-xs font-bold text-ivory-100 sm:text-sm">
-                        {lang === 'ar' ? preset.titleAr : preset.titleEn}
-                      </span>
-                    </div>
+                    <span className="block truncate text-xs font-bold text-ivory-100 sm:text-sm">
+                      {lang === 'ar' ? preset.titleAr : preset.titleEn}
+                    </span>
                     <p className="mt-0.5 line-clamp-1 text-[11px] text-ivory-400">
                       {lang === 'ar' ? preset.subtitleAr : preset.subtitleEn}
                     </p>
@@ -729,7 +834,7 @@ export default function StudioWorkspace() {
       {result && (
         <section
           ref={resultSectionRef}
-          className="mt-5 rounded-3xl hairline-gold bg-obsidian-900/90 p-4 shadow-studio sm:p-5"
+          className="mt-5 rounded-3xl hairline-gold bg-obsidian-900/95 p-4 shadow-studio sm:p-5"
         >
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <h2 className="font-heading text-sm font-bold text-ivory-100 sm:text-base">
@@ -753,6 +858,86 @@ export default function StudioWorkspace() {
               afterLabel={copy.afterLabel}
               hintText={copy.sliderHint}
             />
+          )}
+
+          {/* One-Tap Quick Style & Layout Switcher */}
+          <div className="mt-4 rounded-2xl border border-ivory-100/10 bg-obsidian-950/80 p-2.5">
+            <p className="mb-2 text-[11px] font-semibold text-ivory-300">
+              {lang === 'ar'
+                ? 'جرّب إخراجاً مختلفاً بضغطة واحدة:'
+                : 'Try another layout or scene in one tap:'}
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {SHOWCASE_LAYOUTS.map((l) => (
+                <button
+                  key={l.id}
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => executeStudioRender({ overrideLayout: l.id })}
+                  className={`rounded-xl border px-2.5 py-1.5 text-[11px] font-bold transition ${
+                    result.layoutUsed === l.id
+                      ? 'border-champagne-400 bg-champagne-500/20 text-champagne-300'
+                      : 'border-ivory-100/10 bg-obsidian-850 text-ivory-300 hover:border-champagne-500/40'
+                  }`}
+                >
+                  {lang === 'ar' ? l.titleAr : l.titleEn}
+                </button>
+              ))}
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() =>
+                  executeStudioRender({ overridePreset: 'slate-gold-led' })
+                }
+                className="rounded-xl border border-ivory-100/10 bg-obsidian-850 px-2.5 py-1.5 text-[11px] font-semibold text-ivory-200 transition hover:border-champagne-500/40"
+              >
+                {lang === 'ar' ? 'LED ذهبي' : 'Gold LED'}
+              </button>
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() =>
+                  executeStudioRender({ overridePreset: 'water-splash' })
+                }
+                className="rounded-xl border border-ivory-100/10 bg-obsidian-850 px-2.5 py-1.5 text-[11px] font-semibold text-ivory-200 transition hover:border-champagne-500/40"
+              >
+                {lang === 'ar' ? 'رذاذ الماء' : 'Water Splash'}
+              </button>
+            </div>
+          </div>
+
+          {/* Session Lookbook Strip */}
+          {historyItems.length > 1 && (
+            <div className="mt-3.5">
+              <p className="mb-2 text-[11px] font-semibold text-ivory-400">
+                {lang === 'ar'
+                  ? `التصاميم المولّدة في هذه الجلسة (${historyItems.length}):`
+                  : `Generated Variations (${historyItems.length}):`}
+              </p>
+              <div className="flex gap-2 overflow-x-auto pb-1">
+                {historyItems.map((item) => {
+                  const isCurrent = item.id === result.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setResult(item)}
+                      className={`relative h-16 w-16 shrink-0 overflow-hidden rounded-xl border-2 transition ${
+                        isCurrent
+                          ? 'border-champagne-400 shadow-goldGlow'
+                          : 'border-ivory-100/15 opacity-75 hover:opacity-100'
+                      }`}
+                    >
+                      <img
+                        src={item.finalDataUrl}
+                        alt="Variation"
+                        className="h-full w-full object-cover"
+                      />
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           )}
 
           <div className="mt-4 grid grid-cols-2 gap-2.5">
