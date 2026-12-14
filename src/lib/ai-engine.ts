@@ -437,14 +437,40 @@ function buildPhotorealisticStudioPrompt(params: {
   ].join(' ');
 }
 
-function parseDataUrl(dataUrl: string): { mimeType: string; base64Data: string } {
-  const match = dataUrl.match(/^data:([^;]+);base64,(.+)$/);
-  if (!match) {
-    throw new Error('Invalid image data format for Gemini request.');
+/**
+ * Converts any blob: URL or data: URL into a clean, optimized JPEG base64 payload (max 1024px)
+ * so Gemini API accepts 100% of mobile camera & gallery uploads reliably.
+ */
+async function sourceToGeminiBase64(
+  sourceUrl: string
+): Promise<{ mimeType: string; base64Data: string }> {
+  const img = await loadImageElement(sourceUrl);
+  const maxDim = 1024;
+  const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+  const w = Math.max(1, Math.round(img.width * scale));
+  const h = Math.max(1, Math.round(img.height * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Failed to prepare image canvas for Gemini.');
   }
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, w, h);
+  ctx.drawImage(img, 0, 0, w, h);
+
+  const jpegDataUrl = canvas.toDataURL('image/jpeg', 0.92);
+  const commaIdx = jpegDataUrl.indexOf(',');
+  if (commaIdx === -1) {
+    throw new Error('Failed to encode JPEG base64 payload.');
+  }
+
   return {
-    mimeType: match[1],
-    base64Data: match[2],
+    mimeType: 'image/jpeg',
+    base64Data: jpegDataUrl.slice(commaIdx + 1),
   };
 }
 
@@ -469,12 +495,12 @@ async function generateWithGeminiByok(params: {
 
   onProgress({
     stage: 'generating_scene',
-    percent: 45,
+    percent: 42,
     messageAr: 'جاري إعادة إضاءة المنتج وتصويره في الاستوديو عبر Gemini 3D...',
     messageEn: 'Re-lighting and rendering 3D studio scene with Gemini...',
   });
 
-  const { mimeType, base64Data } = parseDataUrl(sourceDataUrl);
+  const { mimeType, base64Data } = await sourceToGeminiBase64(sourceDataUrl);
   const promptText = buildPhotorealisticStudioPrompt({
     presetId,
     productLabel,
@@ -483,21 +509,21 @@ async function generateWithGeminiByok(params: {
   });
 
   const candidateModels = [
-    'gemini-2.5-flash-image',
     'gemini-2.0-flash-exp-image-generation',
+    'gemini-2.5-flash-image',
+    'gemini-2.0-flash-exp',
   ];
 
   let lastError = 'Gemini image generation failed.';
 
   for (let i = 0; i < candidateModels.length; i++) {
     const model = candidateModels[i];
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey.trim())}`;
 
     const response = await fetch(endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey.trim(),
       },
       body: JSON.stringify({
         contents: [
@@ -531,8 +557,7 @@ async function generateWithGeminiByok(params: {
       } catch {
         // Keep status
       }
-      lastError = `Gemini API Error (${model}): ${detail}`;
-      // Retry next model only if model not found / unsupported
+      lastError = `Gemini (${model}): ${detail}`;
       if (response.status === 404 || response.status === 400) {
         continue;
       }
@@ -562,8 +587,7 @@ async function generateWithGeminiByok(params: {
       }
     }
 
-    lastError =
-      'Gemini returned text instead of an image. Try another scene preset or re-upload a clearer product photo.';
+    lastError = `Model ${model} returned no image.`;
   }
 
   throw new Error(lastError);
