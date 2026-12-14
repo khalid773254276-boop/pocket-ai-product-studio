@@ -1,6 +1,7 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   output: 'export',
+  swcMinify: false,
   eslint: {
     ignoreDuringBuilds: true,
   },
@@ -40,7 +41,8 @@ const nextConfig = {
           minimizer.options.exclude = [
             ...excludeList,
             /static\/media\/.*\.mjs$/,
-            /ort\..*\.min\.mjs$/,
+            /ort\..*\.mjs$/,
+            /onnxruntime-web/,
           ];
         }
       }
