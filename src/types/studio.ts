@@ -1,23 +1,15 @@
 export type Language = 'ar' | 'en';
-export type EngineMode = 'local' | 'gemini';
+export type EngineMode = 'gemini' | 'local';
 export type CutoutMode = 'auto' | 'no-cutout';
 export type AspectRatioKey = '1:1' | '9:16' | '4:5';
 
-export type ShowcaseLayout =
-  | 'editorial-poster'
-  | 'bento-brand-board'
-  | 'split-magazine'
-  | 'obsidian-spotlight'
-  | 'duotone-pop'
-  | 'clean-packshot';
-
 export type PresetId =
-  | 'product-dna'
-  | 'swiss-alabaster'
-  | 'obsidian-velvet'
-  | 'editorial-sand'
-  | 'cobalt-blueprint'
-  | 'monochrome-noir'
+  | 'dark-architectural-stone'
+  | 'warm-travertine-sunlight'
+  | 'pure-cyclorama-studio'
+  | 'dramatic-rim-levitation'
+  | 'water-splash-fresh'
+  | 'editorial-lifestyle'
   | 'custom';
 
 export interface StudioPreset {
@@ -29,16 +21,9 @@ export interface StudioPreset {
   tagAr: string;
   tagEn: string;
   swatchColors: [string, string, string];
-}
-
-export interface ShowcaseLayoutSpec {
-  id: ShowcaseLayout;
-  titleAr: string;
-  titleEn: string;
-  descAr: string;
-  descEn: string;
-  badgeAr: string;
-  badgeEn: string;
+  studioBgHex: string;
+  studioAccentHex: string;
+  isDarkStudio: boolean;
 }
 
 export interface AspectRatioSpec {
@@ -73,7 +58,6 @@ export interface StudioRenderResult {
   isolatedCutoutDataUrl: string | null;
   engineUsed: EngineMode;
   usedFallbackMatting: boolean;
-  layoutUsed: ShowcaseLayout;
   presetUsed: PresetId;
   width: number;
   height: number;

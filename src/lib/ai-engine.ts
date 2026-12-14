@@ -1,8 +1,8 @@
-import { ASPECT_RATIOS, STUDIO_PRESETS } from '@/lib/i18n';
+import { ASPECT_RATIOS } from '@/lib/i18n';
 import {
   frameGeneratedImageWithBrand,
   loadImageElement,
-  renderStudioScene,
+  renderCleanStudioPackshot,
 } from '@/lib/studio-canvas';
 import {
   AspectRatioKey,
@@ -12,7 +12,6 @@ import {
   Language,
   PresetId,
   ProcessingProgress,
-  ShowcaseLayout,
   StudioRenderResult,
 } from '@/types/studio';
 
@@ -23,9 +22,7 @@ interface RunPipelineParams {
   cutoutMode: CutoutMode;
   geminiApiKey: string;
   presetId: PresetId;
-  layout: ShowcaseLayout;
   productLabel: string;
-  badgeText: string;
   customPrompt: string;
   aspectRatio: AspectRatioKey;
   brand: BrandConfig;
@@ -128,7 +125,7 @@ function createSoftFramedFullProduct(img: HTMLImageElement): HTMLCanvasElement {
   const ctx = canvas.getContext('2d');
   if (!ctx) return canvas;
 
-  const r = Math.round(Math.min(w, h) * 0.06);
+  const r = Math.round(Math.min(w, h) * 0.05);
   ctx.beginPath();
   ctx.moveTo(r, 0);
   ctx.arcTo(w, 0, w, h, r);
@@ -381,79 +378,62 @@ async function isolateProductLocally(
     onProgress({
       stage: 'isolating',
       percent: 58,
-      messageAr: 'جاري تطبيق العزل المحلي المحمي للمنتج...',
-      messageEn: 'Applying protected local product isolation...',
+      messageAr: 'جاري تطبيق العزل المحلي النظيف للمنتج...',
+      messageEn: 'Applying clean local product isolation...',
     });
     const fallbackCanvas = protectedBorderFloodMatting(img);
     return { cutoutCanvas: fallbackCanvas, usedFallback: true };
   }
 }
 
-function buildGeminiScenePrompt(params: {
+function buildPhotorealisticStudioPrompt(params: {
   presetId: PresetId;
-  layout: ShowcaseLayout;
   productLabel: string;
-  badgeText: string;
   customPrompt: string;
   aspectRatio: AspectRatioKey;
-  lang: Language;
 }): string {
-  const {
-    presetId,
-    layout,
-    productLabel,
-    badgeText,
-    customPrompt,
-    aspectRatio,
-    lang,
-  } = params;
-
+  const { presetId, productLabel, customPrompt, aspectRatio } = params;
   const spec = ASPECT_RATIOS[aspectRatio];
-  const preset = STUDIO_PRESETS.find((p) => p.id === presetId);
 
-  const sceneMood =
-    presetId === 'custom'
-      ? customPrompt.trim()
-      : `${preset?.titleEn ?? ''} (${preset?.subtitleEn ?? ''})`;
+  const productSubject = productLabel.trim()
+    ? `the uploaded ${productLabel.trim()}`
+    : 'the exact uploaded product';
 
-  const productContext = productLabel.trim()
-    ? `The uploaded item is: ${productLabel.trim()}.`
-    : 'Automatically inspect the uploaded image to identify the exact product type, material, and industry, and tailor every scene element to fit it naturally.';
-
-  const resolvedBadge =
-    badgeText.trim() ||
-    (lang === 'ar' ? 'جودة أصلية عالية' : 'Premium Original Quality');
-
-  const layoutInstructions =
-    layout === 'bento-brand-board'
-      ? [
-          'Create an Apple/Nike-caliber 4-panel commercial Bento Brand Board poster with crisp thin borders:',
-          'Panel 1 (Left 60%): Dramatic 3/4-angle studio hero shot of the exact product resting on a sculptural travertine/stone pedestal with volumetric rim lighting and grounded floor shadows.',
-          'Panel 2 (Top-Right): Extreme macro close-up photography showing the tactile material weave, stitching, or surface finish of the product.',
-          'Panel 3 (Middle-Right): Dynamic levitation/action shot of the exact product with subtle motion particles or water droplets.',
-          'Panel 4 (Bottom-Right): Authentic real-world lifestyle context shot showing the exact product in natural use.',
-        ].join(' ')
-      : layout === 'split-magazine'
-        ? [
-            `Create an editorial magazine split-poster in a ${sceneMood} aesthetic,`,
-            're-lighting the exact product in 3/4 commercial perspective with soft contact shadows and sleek editorial typography.',
-          ].join(' ')
-        : layout === 'editorial-poster'
-          ? [
-              `Create a Swiss/Behance luxury editorial poster featuring the exact product photographed in a ${sceneMood} studio setup,`,
-              `with a clean circular macro material loupe callout and minimalist badge reading "${resolvedBadge}".`,
-            ].join(' ')
-          : [
-              `Place the exact uploaded product as the hero centerpiece in a high-end 3D commercial ${sceneMood} studio scene,`,
-              're-lighting the product realistically with volumetric softbox highlights, true contact shadows, and surface reflections.',
-            ].join(' ');
+  const sceneDirections: Record<PresetId, string> = {
+    'dark-architectural-stone': [
+      `Place ${productSubject} resting naturally on a chiseled dark charcoal basalt stone pedestal inside a luxury minimalist studio.`,
+      'Re-light the product in 3D from a dramatic 3/4 hero camera angle with warm golden-hour rim lighting, crisp specular highlights on textures, and deep natural contact shadows where it meets the stone.',
+      'Dark obsidian architectural backdrop with subtle volumetric light falloff.',
+    ].join(' '),
+    'warm-travertine-sunlight': [
+      `Photograph ${productSubject} resting on a sculptural warm beige travertine marble block.`,
+      'Natural golden morning sunlight casting soft architectural window louver shadows across the wall and floor, with warm ambient bounce light illuminating the product textures and natural grounded contact shadows.',
+    ].join(' '),
+    'pure-cyclorama-studio': [
+      `Shoot ${productSubject} in an Apple-grade commercial e-commerce cyclorama studio.`,
+      'Soft overhead diffused softbox lighting, clean neutral light-grey seamless sweep background, crisp micro-contrast on materials, and realistic soft floor contact shadows.',
+    ].join(' '),
+    'dramatic-rim-levitation': [
+      `Capture ${productSubject} in a dynamic 3/4 floating hero perspective mid-air above a dark matte slate surface.`,
+      'Dramatic cyan and warm key rim lights sculpting the silhouette and surface weave, with a soft cast shadow on the floor below.',
+    ].join(' '),
+    'water-splash-fresh': [
+      `Photograph ${productSubject} resting on a dark wet reflective slate surface surrounded by crystal-clear water droplets and a dynamic splash frozen at 1/4000s shutter speed.`,
+      'Crisp cool studio rim lighting refracting through the water droplets and reflecting on the wet surface.',
+    ].join(' '),
+    'editorial-lifestyle': [
+      `Place ${productSubject} in an authentic, upscale real-world architectural setting matching the product category.`,
+      'Shot on an 85mm f/1.4 prime lens with creamy natural background bokeh, warm natural daylight, and true-to-life surface shadows.',
+    ].join(' '),
+    custom: customPrompt.trim(),
+  };
 
   return [
-    'You are an award-winning commercial product photographer and creative director for Nike, Apple, and luxury e-commerce brands.',
-    'Preserve the uploaded product 100% faithfully in design, colors, textures, logos, and proportions, while rendering realistic 3D studio lighting, shadows, and reflections.',
-    productContext,
-    layoutInstructions,
-    `Target aspect ratio: ${aspectRatio} (${spec.width}x${spec.height}).`,
+    'You are a world-class commercial product photographer shooting on a Hasselblad medium-format camera.',
+    'CRITICAL RULE: Keep the exact design, colors, materials, stitching/labels, and proportions of the uploaded product 100% faithful and recognizable, while completely replacing the flat phone lighting and background with true 3D studio lighting, natural perspective, reflections, and grounded contact shadows.',
+    'Do NOT add any text, watermarks, badges, borders, or split panels — output a single, pure, full-bleed commercial photograph.',
+    sceneDirections[presetId],
+    `Aspect ratio: ${aspectRatio} (${spec.width}x${spec.height}).`,
   ].join(' ');
 }
 
@@ -472,115 +452,121 @@ async function generateWithGeminiByok(params: {
   apiKey: string;
   sourceDataUrl: string;
   presetId: PresetId;
-  layout: ShowcaseLayout;
   productLabel: string;
-  badgeText: string;
   customPrompt: string;
   aspectRatio: AspectRatioKey;
-  lang: Language;
   onProgress: (progress: ProcessingProgress) => void;
 }): Promise<string> {
   const {
     apiKey,
     sourceDataUrl,
     presetId,
-    layout,
     productLabel,
-    badgeText,
     customPrompt,
     aspectRatio,
-    lang,
     onProgress,
   } = params;
 
   onProgress({
     stage: 'generating_scene',
-    percent: 48,
-    messageAr: 'جاري إخراج المشهد الثلاثي الأبعاد عبر Gemini AI...',
-    messageEn: 'Generating 3D studio scene with Gemini AI...',
+    percent: 45,
+    messageAr: 'جاري إعادة إضاءة المنتج وتصويره في الاستوديو عبر Gemini 3D...',
+    messageEn: 'Re-lighting and rendering 3D studio scene with Gemini...',
   });
 
   const { mimeType, base64Data } = parseDataUrl(sourceDataUrl);
-  const promptText = buildGeminiScenePrompt({
+  const promptText = buildPhotorealisticStudioPrompt({
     presetId,
-    layout,
     productLabel,
-    badgeText,
     customPrompt,
     aspectRatio,
-    lang,
   });
 
-  const endpoint =
-    'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image:generateContent';
+  const candidateModels = [
+    'gemini-2.5-flash-image',
+    'gemini-2.0-flash-exp-image-generation',
+  ];
 
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-goog-api-key': apiKey.trim(),
-    },
-    body: JSON.stringify({
-      contents: [
-        {
-          parts: [
-            { text: promptText },
-            {
-              inlineData: {
-                mimeType,
-                data: base64Data,
-              },
-            },
-          ],
-        },
-      ],
-      generationConfig: {
-        responseModalities: ['IMAGE', 'TEXT'],
+  let lastError = 'Gemini image generation failed.';
+
+  for (let i = 0; i < candidateModels.length; i++) {
+    const model = candidateModels[i];
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey.trim(),
       },
-    }),
-  });
+      body: JSON.stringify({
+        contents: [
+          {
+            parts: [
+              { text: promptText },
+              {
+                inlineData: {
+                  mimeType,
+                  data: base64Data,
+                },
+              },
+            ],
+          },
+        ],
+        generationConfig: {
+          responseModalities: ['IMAGE', 'TEXT'],
+        },
+      }),
+    });
 
-  if (!response.ok) {
-    let detail = `HTTP ${response.status}`;
-    try {
-      const errJson = (await response.json()) as {
-        error?: { message?: string };
-      };
-      if (errJson.error?.message) {
-        detail = errJson.error.message;
+    if (!response.ok) {
+      let detail = `HTTP ${response.status}`;
+      try {
+        const errJson = (await response.json()) as {
+          error?: { message?: string };
+        };
+        if (errJson.error?.message) {
+          detail = errJson.error.message;
+        }
+      } catch {
+        // Keep status
       }
-    } catch {
-      // Keep status
+      lastError = `Gemini API Error (${model}): ${detail}`;
+      // Retry next model only if model not found / unsupported
+      if (response.status === 404 || response.status === 400) {
+        continue;
+      }
+      throw new Error(lastError);
     }
-    throw new Error(`Gemini API Error: ${detail}`);
+
+    const data = (await response.json()) as {
+      candidates?: Array<{
+        content?: {
+          parts?: Array<{
+            inlineData?: { mimeType?: string; data?: string };
+            inline_data?: { mime_type?: string; data?: string };
+          }>;
+        };
+      }>;
+    };
+
+    const parts = data.candidates?.[0]?.content?.parts ?? [];
+    for (const part of parts) {
+      const inline = part.inlineData ?? part.inline_data;
+      if (inline?.data) {
+        const outMime =
+          (inline as { mimeType?: string; mime_type?: string }).mimeType ??
+          (inline as { mimeType?: string; mime_type?: string }).mime_type ??
+          'image/png';
+        return `data:${outMime};base64,${inline.data}`;
+      }
+    }
+
+    lastError =
+      'Gemini returned text instead of an image. Try another scene preset or re-upload a clearer product photo.';
   }
 
-  const data = (await response.json()) as {
-    candidates?: Array<{
-      content?: {
-        parts?: Array<{
-          inlineData?: { mimeType?: string; data?: string };
-          inline_data?: { mime_type?: string; data?: string };
-        }>;
-      };
-    }>;
-  };
-
-  const parts = data.candidates?.[0]?.content?.parts ?? [];
-  for (const part of parts) {
-    const inline = part.inlineData ?? part.inline_data;
-    if (inline?.data) {
-      const outMime =
-        (inline as { mimeType?: string; mime_type?: string }).mimeType ??
-        (inline as { mimeType?: string; mime_type?: string }).mime_type ??
-        'image/png';
-      return `data:${outMime};base64,${inline.data}`;
-    }
-  }
-
-  throw new Error(
-    'Gemini did not return an image in the response. Try another preset or check your API quota.'
-  );
+  throw new Error(lastError);
 }
 
 export async function runHybridStudioPipeline(
@@ -593,9 +579,7 @@ export async function runHybridStudioPipeline(
     cutoutMode,
     geminiApiKey,
     presetId,
-    layout,
     productLabel,
-    badgeText,
     customPrompt,
     aspectRatio,
     brand,
@@ -610,20 +594,17 @@ export async function runHybridStudioPipeline(
       apiKey: geminiApiKey,
       sourceDataUrl,
       presetId,
-      layout,
       productLabel,
-      badgeText,
       customPrompt,
       aspectRatio,
-      lang,
       onProgress,
     });
 
     onProgress({
       stage: 'compositing',
       percent: 86,
-      messageAr: 'جاري ضبط المقاس وإضافة هوية المتجر...',
-      messageEn: 'Framing output and applying brand identity...',
+      messageAr: 'جاري ضبط المقاس النهائي بجودة HD...',
+      messageEn: 'Finalizing HD studio framing...',
     });
 
     const framed = await frameGeneratedImageWithBrand({
@@ -636,8 +617,8 @@ export async function runHybridStudioPipeline(
     onProgress({
       stage: 'done',
       percent: 100,
-      messageAr: 'اكتمل التصميم الإعلاني بنجاح',
-      messageEn: 'Studio advertisement ready',
+      messageAr: 'اكتملت لقطة الاستوديو بنجاح',
+      messageEn: 'Studio photograph ready',
     });
 
     return {
@@ -646,7 +627,6 @@ export async function runHybridStudioPipeline(
       isolatedCutoutDataUrl: cachedCutoutDataUrl,
       engineUsed: 'gemini',
       usedFallbackMatting: false,
-      layoutUsed: layout,
       presetUsed: presetId,
       width: framed.width,
       height: framed.height,
@@ -662,8 +642,8 @@ export async function runHybridStudioPipeline(
     onProgress({
       stage: 'isolating',
       percent: 45,
-      messageAr: 'جاري استخدام قص المنتج المحفوظ لإخراج التصميم...',
-      messageEn: 'Reusing cached product cutout...',
+      messageAr: 'جاري استخدام قص المنتج النظيف...',
+      messageEn: 'Reusing clean product cutout...',
     });
     cutoutCanvas = await loadImageElement(cachedCutoutDataUrl).then((img) => {
       const c = document.createElement('canvas');
@@ -687,18 +667,14 @@ export async function runHybridStudioPipeline(
 
   onProgress({
     stage: 'generating_scene',
-    percent: 76,
-    messageAr: 'جاري بناء البوستر التحريري وتنسيق ألوان المنتج...',
-    messageEn: 'Crafting editorial layout and product color DNA...',
+    percent: 78,
+    messageAr: 'جاري تنظيف الحواف وبناء الظل الواقعي...',
+    messageEn: 'Refining edges and building silhouette shadow...',
   });
 
-  const scene = await renderStudioScene({
+  const scene = await renderCleanStudioPackshot({
     cutoutCanvas,
     presetId,
-    layout,
-    productLabel,
-    badgeText,
-    customPrompt,
     aspectRatio,
     brand,
     lang,
@@ -707,8 +683,8 @@ export async function runHybridStudioPipeline(
   onProgress({
     stage: 'done',
     percent: 100,
-    messageAr: 'تم إخراج البوستر الإعلاني بنجاح',
-    messageEn: 'Editorial poster complete',
+    messageAr: 'تم إخراج اللقطة النظيفة بنجاح',
+    messageEn: 'Clean packshot ready',
   });
 
   return {
@@ -717,7 +693,6 @@ export async function runHybridStudioPipeline(
     isolatedCutoutDataUrl: cutoutDataUrl,
     engineUsed: 'local',
     usedFallbackMatting: usedFallback,
-    layoutUsed: layout,
     presetUsed: presetId,
     width: scene.width || spec.width,
     height: scene.height || spec.height,

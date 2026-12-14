@@ -5,22 +5,16 @@ import {
   AlertCircle,
   Camera,
   Check,
-  Columns,
   Cpu,
   Download,
   Frame,
   Globe,
   KeyRound,
   Layers,
-  LayoutGrid,
-  Palette,
   RefreshCw,
-  ScanSearch,
   Scissors,
   Share2,
-  ShieldCheck,
   Sparkles,
-  Square,
   Store,
   Tag,
   Upload,
@@ -33,8 +27,6 @@ import { runHybridStudioPipeline } from '@/lib/ai-engine';
 import { normalizeUploadFileForBrowser } from '@/lib/heic-converter';
 import {
   ASPECT_RATIOS,
-  PRODUCT_INSPIRATION_CHIPS,
-  SHOWCASE_LAYOUTS,
   STUDIO_PRESETS,
   UI_COPY,
 } from '@/lib/i18n';
@@ -46,7 +38,6 @@ import {
   Language,
   PresetId,
   ProcessingProgress,
-  ShowcaseLayout,
   StudioRenderResult,
 } from '@/types/studio';
 
@@ -66,7 +57,7 @@ const DEFAULT_BRAND: BrandConfig = {
 
 export default function StudioWorkspace() {
   const [lang, setLang] = useState<Language>('ar');
-  const [engineMode, setEngineMode] = useState<EngineMode>('local');
+  const [engineMode, setEngineMode] = useState<EngineMode>('gemini');
   const [cutoutMode, setCutoutMode] = useState<CutoutMode>('auto');
   const [geminiApiKey, setGeminiApiKey] = useState<string>('');
   const [brand, setBrand] = useState<BrandConfig>(DEFAULT_BRAND);
@@ -77,10 +68,8 @@ export default function StudioWorkspace() {
   );
 
   const [productLabel, setProductLabel] = useState<string>('');
-  const [layout, setLayout] = useState<ShowcaseLayout>('editorial-poster');
   const [aspectRatio, setAspectRatio] = useState<AspectRatioKey>('1:1');
-  const [presetId, setPresetId] = useState<PresetId>('product-dna');
-  const [badgeText, setBadgeText] = useState<string>('');
+  const [presetId, setPresetId] = useState<PresetId>('dark-architectural-stone');
   const [customPrompt, setCustomPrompt] = useState<string>('');
 
   const [isPreparingFile, setIsPreparingFile] = useState<boolean>(false);
@@ -138,6 +127,9 @@ export default function StudioWorkspace() {
       const savedKey = window.localStorage.getItem(STORAGE_KEYS.apiKey);
       if (savedKey) {
         setGeminiApiKey(savedKey);
+        setEngineMode('gemini');
+      } else {
+        setEngineMode('local');
       }
       const savedBrand = window.localStorage.getItem(STORAGE_KEYS.brand);
       if (savedBrand) {
@@ -174,6 +166,7 @@ export default function StudioWorkspace() {
     setGeminiApiKey(nextKey);
     if (nextKey) {
       setEngineMode('gemini');
+      setErrorMsg(null);
     } else if (engineMode === 'gemini') {
       setEngineMode('local');
     }
@@ -199,12 +192,10 @@ export default function StudioWorkspace() {
 
   const executeStudioRender = useCallback(
     async (options?: {
-      overrideLayout?: ShowcaseLayout;
       overridePreset?: PresetId;
       overrideEngine?: EngineMode;
       overrideCutoutMode?: CutoutMode;
     }) => {
-      const activeLayout = options?.overrideLayout ?? layout;
       const activePreset = options?.overridePreset ?? presetId;
       const activeEngine = options?.overrideEngine ?? engineMode;
       const activeCutoutMode = options?.overrideCutoutMode ?? cutoutMode;
@@ -213,7 +204,6 @@ export default function StudioWorkspace() {
           ? null
           : cachedCutoutDataUrl;
 
-      if (options?.overrideLayout) setLayout(options.overrideLayout);
       if (options?.overridePreset) setPresetId(options.overridePreset);
       if (options?.overrideEngine) setEngineMode(options.overrideEngine);
       if (options?.overrideCutoutMode) {
@@ -243,8 +233,8 @@ export default function StudioWorkspace() {
       setProgress({
         stage: 'isolating',
         percent: 12,
-        messageAr: 'جاري تحليل ألوان المنتج وتهيئة الاستوديو...',
-        messageEn: 'Analyzing product color DNA...',
+        messageAr: 'جاري تهيئة الاستوديو الفوتوغرافي...',
+        messageEn: 'Initializing studio camera...',
       });
 
       try {
@@ -255,9 +245,7 @@ export default function StudioWorkspace() {
           cutoutMode: activeCutoutMode,
           geminiApiKey,
           presetId: activePreset,
-          layout: activeLayout,
           productLabel,
-          badgeText,
           customPrompt,
           aspectRatio,
           brand,
@@ -284,7 +272,7 @@ export default function StudioWorkspace() {
             ? err.message
             : lang === 'ar'
               ? 'حدث خطأ أثناء معالجة الصورة.'
-              : 'Failed to render studio advertisement.';
+              : 'Failed to render studio photograph.';
         setErrorMsg(message);
       } finally {
         setIsProcessing(false);
@@ -292,7 +280,6 @@ export default function StudioWorkspace() {
     },
     [
       aspectRatio,
-      badgeText,
       brand,
       cachedCutoutDataUrl,
       copy.errorNoApiKey,
@@ -303,7 +290,6 @@ export default function StudioWorkspace() {
       engineMode,
       geminiApiKey,
       lang,
-      layout,
       presetId,
       productLabel,
       sourceDataUrl,
@@ -359,7 +345,7 @@ export default function StudioWorkspace() {
     if (!result?.finalDataUrl) return;
     const link = document.createElement('a');
     link.href = result.finalDataUrl;
-    link.download = `pocket-studio-${layout}-${presetId}-${aspectRatio.replace(':', 'x')}.png`;
+    link.download = `pocket-studio-${presetId}-${aspectRatio.replace(':', 'x')}.png`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -373,7 +359,7 @@ export default function StudioWorkspace() {
       const blob = await res.blob();
       const file = new File(
         [blob],
-        `pocket-studio-${layout}-${aspectRatio.replace(':', 'x')}.png`,
+        `pocket-studio-${aspectRatio.replace(':', 'x')}.png`,
         { type: 'image/png' }
       );
 
@@ -394,28 +380,11 @@ export default function StudioWorkspace() {
     handleDownload();
   };
 
-  const renderLayoutIcon = (id: ShowcaseLayout) => {
-    switch (id) {
-      case 'editorial-poster':
-        return <ScanSearch className="h-4 w-4 text-champagne-400" />;
-      case 'bento-brand-board':
-        return <LayoutGrid className="h-4 w-4 text-champagne-400" />;
-      case 'split-magazine':
-        return <Columns className="h-4 w-4 text-champagne-400" />;
-      case 'duotone-pop':
-        return <Palette className="h-4 w-4 text-champagne-400" />;
-      case 'clean-packshot':
-        return <Square className="h-4 w-4 text-champagne-400" />;
-      default:
-        return <Sparkles className="h-4 w-4 text-champagne-400" />;
-    }
-  };
-
   const progressText =
     lang === 'ar' ? progress.messageAr : progress.messageEn;
 
   return (
-    <main className="mx-auto min-h-dvh w-full max-w-xl px-4 pb-16 pt-4 sm:px-6 sm:pt-6">
+    <main className="mx-auto min-h-dvh w-full max-w-xl px-4 pb-20 pt-4 sm:px-6 sm:pt-6">
       {toastMsg && (
         <div className="fixed bottom-5 left-1/2 z-50 -translate-x-1/2 rounded-full border border-champagne-400/50 bg-obsidian-900/95 px-4 py-2.5 text-xs font-semibold text-champagne-300 shadow-goldGlow backdrop-blur-md">
           {toastMsg}
@@ -456,7 +425,7 @@ export default function StudioWorkspace() {
             onClick={() => setIsTrojanOpen(true)}
             title={copy.trojanBtn}
             aria-label={copy.trojanBtn}
-            className={`flex h-10 w-10 items-center justify-center rounded-xl border transition ${
+            className={`flex h-11 w-11 items-center justify-center rounded-xl border transition ${
               brand.enabled
                 ? 'border-champagne-400 bg-champagne-500/20 text-champagne-300'
                 : 'border-ivory-100/10 bg-obsidian-850 text-ivory-300 hover:border-champagne-500/40 hover:text-champagne-300'
@@ -470,7 +439,7 @@ export default function StudioWorkspace() {
             onClick={() => setIsApiModalOpen(true)}
             title={geminiApiKey ? copy.apiKeyConnected : copy.apiKeyBtn}
             aria-label={copy.apiKeyBtn}
-            className={`relative flex h-10 w-10 items-center justify-center rounded-xl border transition ${
+            className={`relative flex h-11 w-11 items-center justify-center rounded-xl border transition ${
               geminiApiKey
                 ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-300'
                 : 'border-ivory-100/10 bg-obsidian-850 text-ivory-300 hover:border-champagne-500/40 hover:text-champagne-300'
@@ -478,14 +447,14 @@ export default function StudioWorkspace() {
           >
             <KeyRound className="h-4 w-4" />
             {geminiApiKey && (
-              <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-emerald-400" />
+              <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-emerald-400" />
             )}
           </button>
 
           <button
             type="button"
             onClick={() => setLang((prev) => (prev === 'ar' ? 'en' : 'ar'))}
-            className="inline-flex h-10 items-center gap-1 rounded-xl border border-ivory-100/10 bg-obsidian-850 px-2.5 text-xs font-bold text-ivory-200 transition hover:border-champagne-500/40 hover:text-champagne-300"
+            className="inline-flex h-11 items-center gap-1 rounded-xl border border-ivory-100/10 bg-obsidian-850 px-3 text-xs font-bold text-ivory-200 transition hover:border-champagne-500/40 hover:text-champagne-300"
           >
             <Globe className="h-3.5 w-3.5 text-champagne-400" />
             <span>{copy.langSwitch}</span>
@@ -493,32 +462,34 @@ export default function StudioWorkspace() {
         </div>
       </header>
 
+      {!geminiApiKey && (
+        <section className="mt-4 rounded-2xl border border-champagne-500/40 bg-gradient-to-br from-champagne-500/15 via-obsidian-900 to-obsidian-950 p-4 shadow-goldGlow">
+          <div className="flex items-start gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-champagne-500/20 text-champagne-300">
+              <Sparkles className="h-5 w-5" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <h2 className="text-xs font-extrabold text-champagne-200 sm:text-sm">
+                {copy.keyBannerTitle}
+              </h2>
+              <p className="mt-1 text-[11px] leading-relaxed text-ivory-300">
+                {copy.keyBannerDesc}
+              </p>
+              <button
+                type="button"
+                onClick={() => setIsApiModalOpen(true)}
+                className="mt-3 inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-champagne-400 px-4 text-xs font-extrabold text-obsidian-950 transition hover:brightness-105"
+              >
+                <KeyRound className="h-3.5 w-3.5" />
+                {copy.keyBannerBtn}
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+
       <section className="mt-4">
         <div className="grid grid-cols-2 gap-2.5 rounded-2xl hairline-subtle bg-obsidian-900/80 p-1.5">
-          <button
-            type="button"
-            disabled={isBusy}
-            onClick={() => setEngineMode('local')}
-            className={`flex flex-col items-start rounded-xl px-3.5 py-2.5 text-start transition ${
-              engineMode === 'local'
-                ? 'border border-champagne-500/50 bg-gradient-to-br from-champagne-500/20 to-obsidian-800 text-ivory-100 shadow-goldGlow'
-                : 'border border-transparent text-ivory-400 hover:bg-obsidian-850 hover:text-ivory-200'
-            }`}
-          >
-            <span className="flex w-full items-center justify-between gap-1">
-              <span className="inline-flex items-center gap-1.5 text-xs font-bold sm:text-sm">
-                <Cpu className="h-4 w-4 text-champagne-400" />
-                {copy.engineLocalTitle}
-              </span>
-              {engineMode === 'local' && (
-                <Check className="h-3.5 w-3.5 text-champagne-400" />
-              )}
-            </span>
-            <span className="mt-1 text-[11px] text-champagne-300/90">
-              {copy.engineLocalBadge}
-            </span>
-          </button>
-
           <button
             type="button"
             disabled={isBusy}
@@ -543,8 +514,32 @@ export default function StudioWorkspace() {
                 <Check className="h-3.5 w-3.5 text-champagne-400" />
               )}
             </span>
-            <span className="mt-1 text-[11px] text-ivory-400">
+            <span className="mt-1 text-[11px] text-champagne-300/90">
               {geminiApiKey ? copy.apiKeyConnected : copy.engineGeminiBadge}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={() => setEngineMode('local')}
+            className={`flex flex-col items-start rounded-xl px-3.5 py-2.5 text-start transition ${
+              engineMode === 'local'
+                ? 'border border-champagne-500/50 bg-gradient-to-br from-champagne-500/20 to-obsidian-800 text-ivory-100 shadow-goldGlow'
+                : 'border border-transparent text-ivory-400 hover:bg-obsidian-850 hover:text-ivory-200'
+            }`}
+          >
+            <span className="flex w-full items-center justify-between gap-1">
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold sm:text-sm">
+                <Cpu className="h-4 w-4 text-champagne-400" />
+                {copy.engineLocalTitle}
+              </span>
+              {engineMode === 'local' && (
+                <Check className="h-3.5 w-3.5 text-champagne-400" />
+              )}
+            </span>
+            <span className="mt-1 text-[11px] text-ivory-400">
+              {copy.engineLocalBadge}
             </span>
           </button>
         </div>
@@ -623,15 +618,15 @@ export default function StudioWorkspace() {
                   type="button"
                   disabled={isBusy}
                   onClick={() => cameraInputRef.current?.click()}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-ivory-100/10 bg-obsidian-850 px-3 text-xs font-medium text-ivory-200 transition hover:border-champagne-500/40"
+                  className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-ivory-100/10 bg-obsidian-850 text-ivory-200 transition hover:border-champagne-500/40"
                 >
-                  <Camera className="h-3.5 w-3.5 text-champagne-400" />
+                  <Camera className="h-4 w-4 text-champagne-400" />
                 </button>
                 <button
                   type="button"
                   disabled={isBusy}
                   onClick={() => galleryInputRef.current?.click()}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-champagne-500/35 bg-obsidian-850 px-3 text-xs font-semibold text-champagne-300 transition hover:bg-obsidian-800"
+                  className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-champagne-500/35 bg-obsidian-850 px-3 text-xs font-semibold text-champagne-300 transition hover:bg-obsidian-800"
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
                   {copy.changePhotoBtn}
@@ -639,11 +634,23 @@ export default function StudioWorkspace() {
               </div>
             </div>
 
-            <div className="relative flex max-h-[280px] w-full items-center justify-center overflow-hidden rounded-2xl border border-ivory-100/10 bg-obsidian-950 p-3">
+            <div className="relative flex max-h-[260px] w-full items-center justify-center overflow-hidden rounded-2xl border border-ivory-100/10 bg-obsidian-950 p-3">
               <img
                 src={sourceDataUrl}
                 alt="Uploaded product"
-                className="max-h-[250px] w-auto max-w-full rounded-xl object-contain"
+                className="max-h-[235px] w-auto max-w-full rounded-xl object-contain"
+              />
+            </div>
+
+            <div className="relative flex items-center">
+              <Tag className="pointer-events-none absolute start-3.5 h-4 w-4 text-champagne-400" />
+              <input
+                type="text"
+                value={productLabel}
+                disabled={isBusy}
+                onChange={(e) => setProductLabel(e.target.value)}
+                placeholder={copy.productLabelPlaceholder}
+                className="h-11 w-full rounded-xl border border-ivory-100/10 bg-obsidian-950 pe-3 ps-10 text-xs text-ivory-100 placeholder:text-ivory-400/50 focus:border-champagne-400 focus:outline-none"
               />
             </div>
 
@@ -656,7 +663,7 @@ export default function StudioWorkspace() {
                     setCutoutMode('auto');
                     setCachedCutoutDataUrl(null);
                   }}
-                  className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-lg text-[11px] font-bold transition ${
+                  className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-lg text-[11px] font-bold transition ${
                     cutoutMode === 'auto'
                       ? 'bg-champagne-500/20 text-champagne-300'
                       : 'text-ivory-400 hover:text-ivory-200'
@@ -672,7 +679,7 @@ export default function StudioWorkspace() {
                     setCutoutMode('no-cutout');
                     setCachedCutoutDataUrl(null);
                   }}
-                  className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-lg text-[11px] font-bold transition ${
+                  className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-lg text-[11px] font-bold transition ${
                     cutoutMode === 'no-cutout'
                       ? 'bg-champagne-500/20 text-champagne-300'
                       : 'text-ivory-400 hover:text-ivory-200'
@@ -694,99 +701,6 @@ export default function StudioWorkspace() {
         )}
 
         <div className="mt-5">
-          <h2 className="font-heading mb-2.5 text-xs font-bold tracking-wide text-ivory-200 sm:text-sm">
-            {copy.stepLayoutTitle}
-          </h2>
-
-          <div className="space-y-2">
-            <div className="relative flex items-center">
-              <Tag className="pointer-events-none absolute start-3 h-4 w-4 text-champagne-400" />
-              <input
-                type="text"
-                value={productLabel}
-                disabled={isBusy}
-                onChange={(e) => setProductLabel(e.target.value)}
-                placeholder={copy.productLabelPlaceholder}
-                className="h-10 w-full rounded-xl border border-ivory-100/10 bg-obsidian-950 pe-3 ps-9 text-xs text-ivory-100 placeholder:text-ivory-400/50 focus:border-champagne-400 focus:outline-none"
-              />
-            </div>
-
-            <div className="flex gap-1.5 overflow-x-auto pb-1">
-              {PRODUCT_INSPIRATION_CHIPS.map((chip) => {
-                const label = lang === 'ar' ? chip.labelAr : chip.labelEn;
-                const active = productLabel === label;
-                return (
-                  <button
-                    key={chip.labelEn}
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => {
-                      setProductLabel(active ? '' : label);
-                      if (!badgeText.trim() && !active) {
-                        setBadgeText(lang === 'ar' ? chip.badgeAr : chip.badgeEn);
-                      }
-                    }}
-                    className={`shrink-0 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition ${
-                      active
-                        ? 'border-champagne-400 bg-champagne-500/20 text-champagne-300'
-                        : 'border-ivory-100/10 bg-obsidian-850/90 text-ivory-400 hover:border-champagne-500/35 hover:text-ivory-200'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
-            {SHOWCASE_LAYOUTS.map((item) => {
-              const active = layout === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() => setLayout(item.id)}
-                  className={`flex flex-col items-start rounded-2xl border p-3 text-start transition ${
-                    active
-                      ? 'border-champagne-400 bg-gradient-to-br from-champagne-500/20 to-obsidian-800 shadow-goldGlow'
-                      : 'border-ivory-100/10 bg-obsidian-850/80 hover:border-champagne-500/35'
-                  }`}
-                >
-                  <div className="flex w-full items-center justify-between gap-1">
-                    {renderLayoutIcon(item.id)}
-                    <span className="rounded-md bg-obsidian-950/90 px-1.5 py-0.5 text-[9px] font-semibold text-champagne-300">
-                      {lang === 'ar' ? item.badgeAr : item.badgeEn}
-                    </span>
-                  </div>
-                  <span className="mt-2 text-xs font-bold text-ivory-100">
-                    {lang === 'ar' ? item.titleAr : item.titleEn}
-                  </span>
-                  <span className="mt-0.5 line-clamp-2 text-[10px] leading-relaxed text-ivory-400">
-                    {lang === 'ar' ? item.descAr : item.descEn}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="mt-2.5">
-            <div className="relative flex items-center">
-              <ShieldCheck className="pointer-events-none absolute start-3 h-4 w-4 text-champagne-400" />
-              <input
-                type="text"
-                value={badgeText}
-                disabled={isBusy}
-                onChange={(e) => setBadgeText(e.target.value)}
-                placeholder={copy.badgeInputPlaceholder}
-                className="h-10 w-full rounded-xl border border-ivory-100/10 bg-obsidian-950 pe-3 ps-9 text-xs text-ivory-100 placeholder:text-ivory-400/50 focus:border-champagne-400 focus:outline-none"
-              />
-            </div>
-          </div>
-        </div>
-
-        <div className="mt-5">
           <div className="mb-2.5 flex items-center justify-between">
             <h2 className="font-heading text-xs font-bold tracking-wide text-ivory-200 sm:text-sm">
               {copy.stepRatioTitle}
@@ -806,7 +720,7 @@ export default function StudioWorkspace() {
                   type="button"
                   disabled={isBusy}
                   onClick={() => setAspectRatio(key)}
-                  className={`flex flex-col items-start rounded-2xl border p-3 text-start transition ${
+                  className={`flex min-h-[54px] flex-col items-start justify-center rounded-2xl border p-3 text-start transition ${
                     active
                       ? 'border-champagne-400 bg-champagne-500/15 text-ivory-100 shadow-goldGlow'
                       : 'border-ivory-100/10 bg-obsidian-850/80 text-ivory-300 hover:border-champagne-500/30'
@@ -815,7 +729,7 @@ export default function StudioWorkspace() {
                   <span className="text-xs font-bold text-champagne-300 sm:text-sm">
                     {lang === 'ar' ? spec.labelAr : spec.labelEn}
                   </span>
-                  <span className="mt-1 line-clamp-1 text-[10px] text-ivory-400">
+                  <span className="mt-0.5 line-clamp-1 text-[10px] text-ivory-400">
                     {lang === 'ar' ? spec.platformAr : spec.platformEn}
                   </span>
                 </button>
@@ -842,7 +756,7 @@ export default function StudioWorkspace() {
                       setEngineMode('gemini');
                     }
                   }}
-                  className={`flex items-center justify-between gap-3 rounded-2xl border p-3 text-start transition ${
+                  className={`flex min-h-[68px] items-center justify-between gap-3 rounded-2xl border p-3 text-start transition ${
                     active
                       ? 'border-champagne-400 bg-gradient-to-r from-champagne-500/20 to-obsidian-800 shadow-goldGlow'
                       : 'border-ivory-100/10 bg-obsidian-850/75 hover:border-champagne-500/35'
@@ -947,37 +861,12 @@ export default function StudioWorkspace() {
             />
           )}
 
-          <div className="mt-4 rounded-2xl border border-ivory-100/10 bg-obsidian-950/80 p-2.5">
-            <p className="mb-2 text-[11px] font-semibold text-ivory-300">
-              {lang === 'ar'
-                ? 'بدّل بين أنماط التصميم العصري بضغطة واحدة:'
-                : 'Switch modern editorial layouts in one tap:'}
-            </p>
-            <div className="flex flex-wrap gap-1.5">
-              {SHOWCASE_LAYOUTS.map((l) => (
-                <button
-                  key={l.id}
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() => executeStudioRender({ overrideLayout: l.id })}
-                  className={`rounded-xl border px-2.5 py-1.5 text-[11px] font-bold transition ${
-                    result.layoutUsed === l.id
-                      ? 'border-champagne-400 bg-champagne-500/20 text-champagne-300'
-                      : 'border-ivory-100/10 bg-obsidian-850 text-ivory-300 hover:border-champagne-500/40'
-                  }`}
-                >
-                  {lang === 'ar' ? l.titleAr : l.titleEn}
-                </button>
-              ))}
-            </div>
-          </div>
-
           {historyItems.length > 1 && (
             <div className="mt-3.5">
               <p className="mb-2 text-[11px] font-semibold text-ivory-400">
                 {lang === 'ar'
-                  ? `التصاميم المولّدة في هذه الجلسة (${historyItems.length}):`
-                  : `Generated Variations (${historyItems.length}):`}
+                  ? `اللقطات المولّدة في هذه الجلسة (${historyItems.length}):`
+                  : `Generated Shots (${historyItems.length}):`}
               </p>
               <div className="flex gap-2 overflow-x-auto pb-1">
                 {historyItems.map((item) => {
