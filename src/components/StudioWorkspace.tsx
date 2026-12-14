@@ -46,6 +46,17 @@ const DEFAULT_BRAND: BrandConfig = {
   position: 'bottom-start',
 };
 
+function isHeicOrHeifFile(file: File): boolean {
+  const mime = (file.type || '').toLowerCase();
+  const name = (file.name || '').toLowerCase();
+  return (
+    mime.includes('heic') ||
+    mime.includes('heif') ||
+    name.endsWith('.heic') ||
+    name.endsWith('.heif')
+  );
+}
+
 export default function StudioWorkspace() {
   const [lang, setLang] = useState<Language>('ar');
   const [engineMode, setEngineMode] = useState<EngineMode>('local');
@@ -56,6 +67,7 @@ export default function StudioWorkspace() {
   const [cachedCutoutDataUrl, setCachedCutoutDataUrl] = useState<string | null>(
     null
   );
+
   const [aspectRatio, setAspectRatio] = useState<AspectRatioKey>('1:1');
   const [presetId, setPresetId] = useState<PresetId>('marble-gold');
   const [customPrompt, setCustomPrompt] = useState<string>('');
@@ -77,8 +89,29 @@ export default function StudioWorkspace() {
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const resultSectionRef = useRef<HTMLDivElement | null>(null);
+  const activeObjectUrlRef = useRef<string | null>(null);
 
   const copy = UI_COPY[lang];
+
+  const replaceSourceUrl = useCallback((nextUrl: string | null) => {
+    if (activeObjectUrlRef.current && activeObjectUrlRef.current.startsWith('blob:')) {
+      URL.revokeObjectURL(activeObjectUrlRef.current);
+      activeObjectUrlRef.current = null;
+    }
+    if (nextUrl && nextUrl.startsWith('blob:')) {
+      activeObjectUrlRef.current = nextUrl;
+    }
+    setSourceDataUrl(nextUrl);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (activeObjectUrlRef.current && activeObjectUrlRef.current.startsWith('blob:')) {
+        URL.revokeObjectURL(activeObjectUrlRef.current);
+        activeObjectUrlRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     try {
@@ -213,8 +246,8 @@ export default function StudioWorkspace() {
           err instanceof Error
             ? err.message
             : lang === 'ar'
-            ? 'حدث خطأ أثناء معالجة الصورة.'
-            : 'Failed to render studio advertisement.';
+              ? 'حدث خطأ أثناء معالجة الصورة.'
+              : 'Failed to render studio advertisement.';
         setErrorMsg(message);
       } finally {
         setIsProcessing(false);
@@ -238,425 +271,361 @@ export default function StudioWorkspace() {
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      const dataUrl = reader.result as string;
-      setSourceDataUrl(dataUrl);
+    if (isHeicOrHeifFile(file)) {
+      replaceSourceUrl(null);
       setCachedCutoutDataUrl(null);
       setResult(null);
-      setErrorMsg(null);
-
-      if (engineMode === 'local') {
-        void executeStudioRender({
-          overrideSource: dataUrl,
-          overrideCutout: null,
-          overrideEngine: 'local',
-        });
-      }
-    };
-    reader.readAsDataURL(file);
-    e.target.value = '';
-  };
-
-  const handleSelectEngine = (mode: EngineMode) => {
-    if (mode === 'gemini' && !geminiApiKey.trim()) {
-      setEngineMode('gemini');
-      setIsApiModalOpen(true);
+      setErrorMsg(
+        lang === 'ar'
+          ? `الملف (${file.name || 'HEIC'}) بصيغة HEIC التي لا يقرأها متصفح أندرويد مباشرة؛ اختر صورة JPG أو PNG أو التقط صورة مباشرة بالكاميرا.`
+          : `File (${file.name || 'HEIC'}) is HEIC, which Android browsers cannot decode directly; pick a JPG/PNG or use Camera.`
+      );
       return;
     }
-    setEngineMode(mode);
+
+    if (file.type && !file.type.startsWith('image/')) {
+      replaceSourceUrl(null);
+      setCachedCutoutDataUrl(null);
+      setResult(null);
+      setErrorMsg(
+        lang === 'ar'
+          ? `الملف المختار ليس صورة (${file.type}).`
+          : `Selected file is not an image (${file.type}).`
+      );
+      return;
+    }
+
+    const objectUrl = URL.createObjectURL(file);
+    replaceSourceUrl(objectUrl);
+    setCachedCutoutDataUrl(null);
+    setResult(null);
     setErrorMsg(null);
   };
 
-  const buildOutputFilename = (): string => {
-    const storeSlug =
-      brand.enabled && brand.storeName.trim()
-        ? brand.storeName
-            .trim()
-            .toLowerCase()
-            .replace(/[^a-z0-9\u0600-\u06FF]+/g, '-')
-        : 'pocket-studio';
-    const ratioSlug = aspectRatio.replace(':', 'x');
-    return `${storeSlug}-${presetId}-${ratioSlug}.png`;
-  };
-
-  const handleDownloadPng = () => {
-    if (!result) return;
+  const handleDownload = () => {
+    if (!result?.finalDataUrl) return;
     const link = document.createElement('a');
     link.href = result.finalDataUrl;
-    link.download = buildOutputFilename();
+    link.download = `pocket-studio-${presetId}-${aspectRatio.replace(':', 'x')}.png`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    showToast(copy.toastDownloaded);
   };
 
-  const handleShareAd = async () => {
-    if (!result) return;
-    const filename = buildOutputFilename();
-
+  const handleShare = async () => {
+    if (!result?.finalDataUrl) return;
     try {
       const res = await fetch(result.finalDataUrl);
       const blob = await res.blob();
-      const file = new File([blob], filename, { type: 'image/png' });
+      const file = new File(
+        [blob],
+        `pocket-studio-${aspectRatio.replace(':', 'x')}.png`,
+        { type: 'image/png' }
+      );
 
       if (
         typeof navigator !== 'undefined' &&
-        navigator.canShare &&
-        navigator.canShare({ files: [file] })
+        typeof navigator.share === 'function' &&
+        navigator.canShare?.({ files: [file] })
       ) {
         await navigator.share({
           files: [file],
-          title:
-            brand.enabled && brand.storeName.trim()
-              ? brand.storeName.trim()
-              : copy.brandDefaultName,
-          text:
-            lang === 'ar'
-              ? 'عينة إعلانية احترافية تم تصميمها عبر استوديو المنتجات الذكي'
-              : 'Commercial studio visual crafted with Pocket AI Product Studio',
+          title: copy.brandDefaultName,
         });
-        showToast(copy.shareSuccess);
         return;
       }
-    } catch (err) {
-      if (err instanceof Error && err.name === 'AbortError') {
-        return;
-      }
+    } catch {
+      // Fallback to download when Web Share file API is unavailable or cancelled
     }
-
-    handleDownloadPng();
-    showToast(copy.shareSuccess);
+    handleDownload();
   };
 
-  const isClientBranded =
-    brand.enabled &&
-    (brand.storeName.trim().length > 0 || Boolean(brand.logoDataUrl));
-
-  const headerLogoSrc =
-    isClientBranded && brand.logoDataUrl ? brand.logoDataUrl : '/icon.png';
+  const progressText =
+    lang === 'ar' ? progress.messageAr : progress.messageEn;
 
   return (
-    <div className="mx-auto flex min-h-dvh w-full max-w-2xl flex-col pb-32">
-      <input
-        ref={galleryInputRef}
-        type="file"
-        accept="image/*"
-        onChange={handleFileChange}
-        className="hidden"
-      />
-      <input
-        ref={cameraInputRef}
-        type="file"
-        accept="image/*"
-        capture="environment"
-        onChange={handleFileChange}
-        className="hidden"
-      />
+    <main className="mx-auto min-h-dvh w-full max-w-xl px-4 pb-16 pt-4 sm:px-6 sm:pt-6">
+      {toastMsg && (
+        <div className="fixed bottom-5 left-1/2 z-50 -translate-x-1/2 rounded-full border border-champagne-400/50 bg-obsidian-900/95 px-4 py-2.5 text-xs font-semibold text-champagne-300 shadow-goldGlow backdrop-blur-md">
+          {toastMsg}
+        </div>
+      )}
 
-      <header className="sticky top-0 z-30 border-b border-ivory-100/10 bg-obsidian-950/90 px-4 py-3 backdrop-blur-xl">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <img
-              src={headerLogoSrc}
-              alt={
-                isClientBranded && brand.storeName.trim()
+      <header className="flex items-center justify-between gap-2 rounded-3xl hairline-gold bg-obsidian-900/90 p-3.5 shadow-studio backdrop-blur-md">
+        <div className="flex min-w-0 items-center gap-3">
+          <img
+            src="/icon.png"
+            alt={copy.brandDefaultName}
+            className="h-11 w-11 shrink-0 rounded-2xl border border-champagne-500/40 object-cover shadow-goldGlow"
+          />
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <h1 className="font-heading truncate text-sm font-bold text-ivory-100 sm:text-base">
+                {brand.enabled && brand.storeName.trim()
                   ? brand.storeName.trim()
-                  : copy.brandDefaultName
-              }
-              className="h-10 w-10 shrink-0 rounded-xl border border-champagne-500/40 object-cover shadow-goldGlow"
-            />
-
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <h1 className="font-heading truncate text-sm font-bold text-ivory-100 sm:text-base">
-                  {isClientBranded && brand.storeName.trim()
-                    ? brand.storeName.trim()
-                    : copy.brandDefaultName}
-                </h1>
-                {isClientBranded && (
-                  <span className="shrink-0 rounded-full border border-champagne-500/40 bg-champagne-500/15 px-2 py-0.5 text-[10px] font-semibold text-champagne-300">
-                    PRO
-                  </span>
-                )}
-              </div>
-              <p className="truncate text-[11px] text-ivory-400">
-                {isClientBranded
-                  ? brand.tagline.trim() || copy.demoBadgeActive
-                  : copy.brandDefaultSub}
-              </p>
+                  : copy.brandDefaultName}
+              </h1>
+              {brand.enabled && (
+                <span className="shrink-0 rounded-full border border-champagne-400/40 bg-champagne-500/15 px-2 py-0.5 text-[10px] font-semibold text-champagne-300">
+                  {copy.demoBadgeActive}
+                </span>
+              )}
             </div>
+            <p className="truncate text-[11px] text-ivory-400">
+              {brand.enabled && brand.tagline.trim()
+                ? brand.tagline.trim()
+                : copy.brandDefaultSub}
+            </p>
           </div>
+        </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setIsTrojanOpen(true)}
-              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition ${
-                isClientBranded
-                  ? 'border-champagne-400 bg-champagne-500/20 text-champagne-300'
-                  : 'border-ivory-100/15 bg-obsidian-900 text-ivory-200 hover:border-champagne-500/40'
-              }`}
-              title={copy.trojanBtn}
-            >
-              <Store className="h-3.5 w-3.5 text-champagne-400" />
-              <span className="hidden xs:inline sm:inline">
-                {copy.trojanBtn}
-              </span>
-            </button>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setIsTrojanOpen(true)}
+            title={copy.trojanBtn}
+            aria-label={copy.trojanBtn}
+            className={`flex h-10 w-10 items-center justify-center rounded-xl border transition ${
+              brand.enabled
+                ? 'border-champagne-400 bg-champagne-500/20 text-champagne-300'
+                : 'border-ivory-100/10 bg-obsidian-850 text-ivory-300 hover:border-champagne-500/40 hover:text-champagne-300'
+            }`}
+          >
+            <Store className="h-4 w-4" />
+          </button>
 
-            <button
-              type="button"
-              onClick={() => setIsApiModalOpen(true)}
-              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition ${
-                geminiApiKey
-                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
-                  : 'border-ivory-100/15 bg-obsidian-900 text-ivory-300 hover:border-champagne-500/40'
-              }`}
-              title={copy.apiKeyBtn}
-            >
-              <KeyRound className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">
-                {geminiApiKey ? copy.apiKeyConnected : copy.apiKeyBtn}
-              </span>
-            </button>
+          <button
+            type="button"
+            onClick={() => setIsApiModalOpen(true)}
+            title={geminiApiKey ? copy.apiKeyConnected : copy.apiKeyBtn}
+            aria-label={copy.apiKeyBtn}
+            className={`relative flex h-10 w-10 items-center justify-center rounded-xl border transition ${
+              geminiApiKey
+                ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-300'
+                : 'border-ivory-100/10 bg-obsidian-850 text-ivory-300 hover:border-champagne-500/40 hover:text-champagne-300'
+            }`}
+          >
+            <KeyRound className="h-4 w-4" />
+            {geminiApiKey && (
+              <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-emerald-400" />
+            )}
+          </button>
 
-            <button
-              type="button"
-              onClick={() => setLang((prev) => (prev === 'ar' ? 'en' : 'ar'))}
-              className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-ivory-100/15 bg-obsidian-900 px-2.5 py-1.5 text-xs font-bold text-champagne-300 transition hover:border-champagne-500/40"
-              aria-label="Switch Language"
-            >
-              <Globe className="h-3.5 w-3.5" />
-              <span>{copy.langSwitch}</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => setLang((prev) => (prev === 'ar' ? 'en' : 'ar'))}
+            className="inline-flex h-10 items-center gap-1 rounded-xl border border-ivory-100/10 bg-obsidian-850 px-2.5 text-xs font-bold text-ivory-200 transition hover:border-champagne-500/40 hover:text-champagne-300"
+          >
+            <Globe className="h-3.5 w-3.5 text-champagne-400" />
+            <span>{copy.langSwitch}</span>
+          </button>
         </div>
       </header>
 
-      <main className="flex-1 space-y-5 px-4 pt-4">
-        <section className="grid grid-cols-2 gap-2.5 rounded-2xl hairline-subtle bg-obsidian-900/90 p-1.5">
+      <section className="mt-4">
+        <div className="grid grid-cols-2 gap-2.5 rounded-2xl hairline-subtle bg-obsidian-900/80 p-1.5">
           <button
             type="button"
-            onClick={() => handleSelectEngine('local')}
-            className={`flex flex-col items-start rounded-xl px-3 py-2.5 text-start transition ${
+            disabled={isProcessing}
+            onClick={() => setEngineMode('local')}
+            className={`flex flex-col items-start rounded-xl px-3.5 py-2.5 text-start transition ${
               engineMode === 'local'
-                ? 'border border-champagne-500/45 bg-gradient-to-br from-champagne-500/20 to-obsidian-800 shadow-sm'
-                : 'border border-transparent hover:bg-obsidian-850'
+                ? 'border border-champagne-500/50 bg-gradient-to-br from-champagne-500/20 to-obsidian-800 text-ivory-100 shadow-goldGlow'
+                : 'border border-transparent text-ivory-400 hover:bg-obsidian-850 hover:text-ivory-200'
             }`}
           >
-            <div className="flex items-center gap-1.5 text-xs font-bold text-ivory-100">
-              <Cpu className="h-3.5 w-3.5 text-champagne-400" />
-              <span>{copy.engineLocalTitle}</span>
-            </div>
-            <span className="mt-0.5 text-[11px] text-champagne-300/90">
+            <span className="flex w-full items-center justify-between gap-1">
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold sm:text-sm">
+                <Cpu className="h-4 w-4 text-champagne-400" />
+                {copy.engineLocalTitle}
+              </span>
+              {engineMode === 'local' && (
+                <Check className="h-3.5 w-3.5 text-champagne-400" />
+              )}
+            </span>
+            <span className="mt-1 text-[11px] text-champagne-300/90">
               {copy.engineLocalBadge}
             </span>
           </button>
 
           <button
             type="button"
-            onClick={() => handleSelectEngine('gemini')}
-            className={`flex flex-col items-start rounded-xl px-3 py-2.5 text-start transition ${
+            disabled={isProcessing}
+            onClick={() => {
+              setEngineMode('gemini');
+              if (!geminiApiKey.trim()) {
+                setIsApiModalOpen(true);
+              }
+            }}
+            className={`flex flex-col items-start rounded-xl px-3.5 py-2.5 text-start transition ${
               engineMode === 'gemini'
-                ? 'border border-champagne-500/45 bg-gradient-to-br from-champagne-500/20 to-obsidian-800 shadow-sm'
-                : 'border border-transparent hover:bg-obsidian-850'
+                ? 'border border-champagne-500/50 bg-gradient-to-br from-champagne-500/20 to-obsidian-800 text-ivory-100 shadow-goldGlow'
+                : 'border border-transparent text-ivory-400 hover:bg-obsidian-850 hover:text-ivory-200'
             }`}
           >
-            <div className="flex items-center gap-1.5 text-xs font-bold text-ivory-100">
-              <Sparkles className="h-3.5 w-3.5 text-champagne-400" />
-              <span>{copy.engineGeminiTitle}</span>
-            </div>
-            <span className="mt-0.5 text-[11px] text-ivory-400">
-              {copy.engineGeminiBadge}
+            <span className="flex w-full items-center justify-between gap-1">
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold sm:text-sm">
+                <Sparkles className="h-4 w-4 text-champagne-400" />
+                {copy.engineGeminiTitle}
+              </span>
+              {engineMode === 'gemini' && (
+                <Check className="h-3.5 w-3.5 text-champagne-400" />
+              )}
+            </span>
+            <span className="mt-1 text-[11px] text-ivory-400">
+              {geminiApiKey ? copy.apiKeyConnected : copy.engineGeminiBadge}
             </span>
           </button>
-        </section>
+        </div>
+      </section>
 
-        <section className="rounded-3xl hairline-gold bg-obsidian-900/80 p-4 shadow-studio">
-          {!sourceDataUrl ? (
-            <div className="flex flex-col items-center rounded-2xl border border-dashed border-champagne-500/35 bg-obsidian-950/70 px-5 py-8 text-center">
-              <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-2xl border border-champagne-500/30 bg-champagne-500/10 text-champagne-400">
-                <Upload className="h-6 w-6" />
-              </div>
-              <h2 className="font-heading text-lg font-bold text-ivory-100">
-                {copy.uploadTitle}
-              </h2>
-              <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-ivory-400">
-                {copy.uploadSubtitle}
-              </p>
+      <section className="mt-4 rounded-3xl hairline-subtle bg-obsidian-900/85 p-4 shadow-studio sm:p-5">
+        <input
+          ref={galleryInputRef}
+          type="file"
+          accept="image/jpeg,image/png,image/webp,image/*"
+          onChange={handleFileChange}
+          className="hidden"
+        />
+        <input
+          ref={cameraInputRef}
+          type="file"
+          accept="image/jpeg,image/png,image/*"
+          capture="environment"
+          onChange={handleFileChange}
+          className="hidden"
+        />
 
-              <div className="mt-5 grid w-full max-w-sm grid-cols-2 gap-2.5">
+        {!sourceDataUrl ? (
+          <div className="flex flex-col items-center rounded-2xl border border-dashed border-champagne-500/35 bg-obsidian-950/70 px-4 py-8 text-center">
+            <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-champagne-500/30 bg-champagne-500/10 text-champagne-400">
+              <Upload className="h-6 w-6" />
+            </div>
+            <h2 className="font-heading mt-3.5 text-base font-bold text-ivory-100">
+              {copy.uploadTitle}
+            </h2>
+            <p className="mt-1 max-w-sm text-xs leading-relaxed text-ivory-400">
+              {copy.uploadSubtitle}
+            </p>
+
+            <div className="mt-5 flex w-full max-w-sm flex-col gap-2.5 sm:flex-row">
+              <button
+                type="button"
+                disabled={isProcessing}
+                onClick={() => galleryInputRef.current?.click()}
+                className="inline-flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-champagne-400 to-champagne-500 px-4 text-xs font-bold text-obsidian-950 shadow-goldGlow transition hover:brightness-105 sm:text-sm"
+              >
+                <Upload className="h-4 w-4" />
+                {copy.uploadFromGallery}
+              </button>
+              <button
+                type="button"
+                disabled={isProcessing}
+                onClick={() => cameraInputRef.current?.click()}
+                className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl border border-champagne-500/35 bg-obsidian-850 px-4 text-xs font-semibold text-champagne-300 transition hover:bg-obsidian-800 sm:text-sm"
+              >
+                <Camera className="h-4 w-4" />
+                {copy.uploadFromCamera}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-champagne-300">
+                <Layers className="h-3.5 w-3.5" />
+                {ASPECT_RATIOS[aspectRatio][lang === 'ar' ? 'platformAr' : 'platformEn']}
+              </span>
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => galleryInputRef.current?.click()}
-                  className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-champagne-400 to-champagne-500 px-4 text-xs font-bold text-obsidian-950 shadow-goldGlow transition hover:brightness-105"
-                >
-                  <Upload className="h-4 w-4" />
-                  {copy.btnGallery}
-                </button>
-                <button
-                  type="button"
+                  disabled={isProcessing}
                   onClick={() => cameraInputRef.current?.click()}
-                  className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl border border-champagne-500/40 bg-obsidian-850 px-4 text-xs font-semibold text-ivory-100 transition hover:bg-obsidian-800"
+                  className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-ivory-100/10 bg-obsidian-850 px-3 text-xs font-medium text-ivory-200 transition hover:border-champagne-500/40"
                 >
-                  <Camera className="h-4 w-4 text-champagne-400" />
-                  {copy.btnCamera}
+                  <Camera className="h-3.5 w-3.5 text-champagne-400" />
+                </button>
+                <button
+                  type="button"
+                  disabled={isProcessing}
+                  onClick={() => galleryInputRef.current?.click()}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-champagne-500/35 bg-obsidian-850 px-3 text-xs font-semibold text-champagne-300 transition hover:bg-obsidian-800"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  {copy.changePhotoBtn}
                 </button>
               </div>
             </div>
-          ) : (
-            <div className="space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-champagne-300">
-                  <Layers className="h-3.5 w-3.5" />
-                  {
-                    ASPECT_RATIOS[aspectRatio][
-                      lang === 'ar' ? 'platformAr' : 'platformEn'
-                    ]
-                  }
-                </span>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => cameraInputRef.current?.click()}
-                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-ivory-100/15 bg-obsidian-850 px-2.5 text-xs text-ivory-200 hover:border-champagne-500/40"
-                  >
-                    <Camera className="h-3.5 w-3.5 text-champagne-400" />
-                    <span className="hidden sm:inline">{copy.btnCamera}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => galleryInputRef.current?.click()}
-                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-ivory-100/15 bg-obsidian-850 px-3 text-xs font-medium text-ivory-200 hover:border-champagne-500/40"
-                  >
-                    <RefreshCw className="h-3.5 w-3.5 text-champagne-400" />
-                    {copy.btnChangePhoto}
-                  </button>
-                </div>
-              </div>
 
-              {isProcessing && (
-                <div className="rounded-2xl border border-champagne-500/35 bg-obsidian-950/90 p-4">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-champagne-300">
-                      {lang === 'ar' ? progress.messageAr : progress.messageEn}
-                    </span>
-                    <span className="font-mono text-ivory-300">
-                      {progress.percent}%
-                    </span>
-                  </div>
-                  <div className="mt-2.5 h-2 w-full overflow-hidden rounded-full bg-obsidian-800">
-                    <div
-                      style={{ width: `${Math.max(8, progress.percent)}%` }}
-                      className="h-full rounded-full bg-gradient-to-r from-champagne-500 to-champagne-300 transition-all duration-300"
-                    />
-                  </div>
-                </div>
-              )}
-
-              {result && !isProcessing ? (
-                <div ref={resultSectionRef} className="space-y-3">
-                  <BeforeAfterSlider
-                    beforeSrc={sourceDataUrl}
-                    afterSrc={result.finalDataUrl}
-                    aspectRatio={aspectRatio}
-                    beforeLabel={copy.beforeLabel}
-                    afterLabel={copy.afterLabel}
-                    hintText={copy.sliderHint}
-                  />
-
-                  {result.usedFallbackMatting && (
-                    <p className="rounded-xl border border-champagne-500/25 bg-champagne-500/10 px-3 py-2 text-center text-[11px] text-champagne-300">
-                      {copy.fallbackNotice}
-                    </p>
-                  )}
-
-                  <div className="grid grid-cols-2 gap-2.5 pt-1">
-                    <button
-                      type="button"
-                      onClick={handleDownloadPng}
-                      className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl border border-champagne-500/45 bg-obsidian-850 px-3 text-xs font-bold text-ivory-100 transition hover:bg-obsidian-800"
-                    >
-                      <Download className="h-4 w-4 text-champagne-400" />
-                      {copy.downloadPng}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleShareAd}
-                      className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-champagne-400 to-champagne-500 px-3 text-xs font-bold text-obsidian-950 shadow-goldGlow transition hover:brightness-105"
-                    >
-                      <Share2 className="h-4 w-4" />
-                      {copy.shareQuick}
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                !isProcessing && (
-                  <div className="relative mx-auto flex max-h-[340px] items-center justify-center overflow-hidden rounded-2xl border border-ivory-100/10 bg-obsidian-950 p-4">
-                    <img
-                      src={sourceDataUrl}
-                      alt="Uploaded product"
-                      className="max-h-[300px] w-auto rounded-xl object-contain"
-                    />
-                  </div>
-                )
-              )}
+            <div className="relative flex max-h-[340px] w-full items-center justify-center overflow-hidden rounded-2xl border border-ivory-100/10 bg-obsidian-950 p-3">
+              <img
+                src={sourceDataUrl}
+                alt="Uploaded product"
+                onError={() => {
+                  setErrorMsg(
+                    lang === 'ar'
+                      ? 'تعذّر عرض هذه الصورة في المتصفح (قد تكون بصيغة HEIC أو تالفة)؛ جرّب صورة JPG أو PNG أو لقطة شاشة.'
+                      : 'Unable to render this image in browser; try JPG, PNG, or a screenshot.'
+                  );
+                }}
+                className="max-h-[310px] w-auto max-w-full rounded-xl object-contain"
+              />
             </div>
-          )}
-        </section>
-
-        {errorMsg && (
-          <div className="flex items-start gap-2.5 rounded-2xl border border-red-500/35 bg-red-500/10 px-4 py-3 text-xs text-red-200">
-            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
-            <p className="leading-relaxed">{errorMsg}</p>
           </div>
         )}
 
-        <section className="space-y-2.5">
-          <div className="flex items-center justify-between">
-            <h2 className="font-heading text-sm font-bold text-ivory-100">
-              {copy.step1Label}
+        {errorMsg && (
+          <div className="mt-3.5 flex items-start gap-2.5 rounded-2xl border border-red-500/35 bg-red-950/40 p-3.5 text-xs leading-relaxed text-red-200">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
+            <span>{errorMsg}</span>
+          </div>
+        )}
+
+        <div className="mt-5">
+          <div className="mb-2.5 flex items-center justify-between">
+            <h2 className="font-heading text-xs font-bold tracking-wide text-ivory-200 sm:text-sm">
+              {copy.stepRatioTitle}
             </h2>
-            <span className="text-[11px] text-ivory-400">
-              {ASPECT_RATIOS[aspectRatio].width} ×{' '}
-              {ASPECT_RATIOS[aspectRatio].height} px
+            <span className="text-[11px] font-medium text-champagne-400">
+              {ASPECT_RATIOS[aspectRatio].width} × {ASPECT_RATIOS[aspectRatio].height} px
             </span>
           </div>
-
-          <div className="grid grid-cols-3 gap-2.5">
-            {(Object.keys(ASPECT_RATIOS) as AspectRatioKey[]).map((key) => {
+          <div className="grid grid-cols-3 gap-2">
+            {(['1:1', '9:16', '4:5'] as AspectRatioKey[]).map((key) => {
               const spec = ASPECT_RATIOS[key];
               const active = aspectRatio === key;
               return (
                 <button
                   key={key}
                   type="button"
+                  disabled={isProcessing}
                   onClick={() => setAspectRatio(key)}
-                  className={`flex min-h-[62px] flex-col items-center justify-center rounded-2xl border px-2 py-2.5 text-center transition ${
+                  className={`flex flex-col items-start rounded-2xl border p-3 text-start transition ${
                     active
                       ? 'border-champagne-400 bg-champagne-500/15 text-ivory-100 shadow-goldGlow'
-                      : 'border-ivory-100/10 bg-obsidian-900 text-ivory-300 hover:border-ivory-100/25'
+                      : 'border-ivory-100/10 bg-obsidian-850/80 text-ivory-300 hover:border-champagne-500/30'
                   }`}
                 >
-                  <span className="text-xs font-bold text-champagne-300">
+                  <span className="text-xs font-bold text-champagne-300 sm:text-sm">
                     {lang === 'ar' ? spec.labelAr : spec.labelEn}
                   </span>
-                  <span className="mt-0.5 line-clamp-1 text-[10px] text-ivory-400">
+                  <span className="mt-1 line-clamp-1 text-[10px] text-ivory-400">
                     {lang === 'ar' ? spec.platformAr : spec.platformEn}
                   </span>
                 </button>
               );
             })}
           </div>
-        </section>
+        </div>
 
-        <section className="space-y-2.5">
-          <h2 className="font-heading text-sm font-bold text-ivory-100">
-            {copy.step2Label}
+        <div className="mt-5">
+          <h2 className="font-heading mb-2.5 text-xs font-bold tracking-wide text-ivory-200 sm:text-sm">
+            {copy.stepPresetTitle}
           </h2>
-
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             {STUDIO_PRESETS.map((preset) => {
               const active = presetId === preset.id;
@@ -664,32 +633,36 @@ export default function StudioWorkspace() {
                 <button
                   key={preset.id}
                   type="button"
+                  disabled={isProcessing}
                   onClick={() => setPresetId(preset.id)}
-                  className={`flex items-center gap-3 rounded-2xl border p-3 text-start transition ${
+                  className={`flex items-center justify-between gap-3 rounded-2xl border p-3 text-start transition ${
                     active
-                      ? 'border-champagne-400 bg-gradient-to-r from-champagne-500/20 to-obsidian-900 shadow-goldGlow'
-                      : 'border-ivory-100/10 bg-obsidian-900/90 hover:border-ivory-100/25'
+                      ? 'border-champagne-400 bg-gradient-to-r from-champagne-500/20 to-obsidian-800 shadow-goldGlow'
+                      : 'border-ivory-100/10 bg-obsidian-850/75 hover:border-champagne-500/35'
                   }`}
                 >
-                  <div
-                    style={{
-                      background: `linear-gradient(135deg, ${preset.swatchColors[0]} 0%, ${preset.swatchColors[1]} 55%, ${preset.swatchColors[2]} 100%)`,
-                    }}
-                    className="h-11 w-11 shrink-0 rounded-xl border border-white/15 shadow-inner"
-                  />
-
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-1.5">
-                      <span className="truncate text-xs font-bold text-ivory-100">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="truncate text-xs font-bold text-ivory-100 sm:text-sm">
                         {lang === 'ar' ? preset.titleAr : preset.titleEn}
                       </span>
-                      <span className="shrink-0 rounded-md bg-obsidian-950/90 px-1.5 py-0.5 text-[10px] font-medium text-champagne-300">
-                        {lang === 'ar' ? preset.tagAr : preset.tagEn}
-                      </span>
                     </div>
-                    <p className="mt-1 line-clamp-1 text-[11px] text-ivory-400">
+                    <p className="mt-0.5 line-clamp-1 text-[11px] text-ivory-400">
                       {lang === 'ar' ? preset.subtitleAr : preset.subtitleEn}
                     </p>
+                    <span className="mt-1.5 inline-block rounded-md bg-obsidian-950/80 px-2 py-0.5 text-[10px] font-medium text-champagne-300">
+                      {lang === 'ar' ? preset.tagAr : preset.tagEn}
+                    </span>
+                  </div>
+
+                  <div className="flex shrink-0 -space-x-1.5 rtl:space-x-reverse">
+                    {preset.swatchColors.map((hex, idx) => (
+                      <span
+                        key={`${preset.id}-${idx}`}
+                        style={{ backgroundColor: hex }}
+                        className="h-5 w-5 rounded-full border border-ivory-100/25 shadow-sm"
+                      />
+                    ))}
                   </div>
                 </button>
               );
@@ -697,47 +670,94 @@ export default function StudioWorkspace() {
           </div>
 
           {presetId === 'custom' && (
-            <div className="pt-1">
-              <label className="mb-1.5 block text-xs font-medium text-champagne-300">
-                {copy.customPromptLabel}
-              </label>
+            <div className="mt-3">
               <textarea
                 rows={3}
                 value={customPrompt}
+                disabled={isProcessing}
                 onChange={(e) => setCustomPrompt(e.target.value)}
                 placeholder={copy.customPromptPlaceholder}
-                className="w-full rounded-2xl border border-champagne-500/40 bg-obsidian-900 p-3.5 text-sm text-ivory-100 placeholder:text-ivory-400/50 focus:border-champagne-400 focus:outline-none"
+                className="w-full rounded-2xl border border-champagne-500/35 bg-obsidian-950 p-3.5 text-xs leading-relaxed text-ivory-100 placeholder:text-ivory-400/50 focus:border-champagne-400 focus:outline-none sm:text-sm"
               />
             </div>
           )}
-        </section>
-      </main>
+        </div>
 
-      <div className="fixed inset-x-0 bottom-0 z-30 border-t border-ivory-100/10 bg-obsidian-950/95 px-4 py-3 backdrop-blur-xl">
-        <div className="mx-auto flex max-w-2xl items-center gap-2.5">
-          <button
-            type="button"
-            disabled={isProcessing}
-            onClick={() => void executeStudioRender()}
-            className="inline-flex min-h-[52px] flex-1 items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-champagne-300 via-champagne-400 to-champagne-500 px-5 text-sm font-bold text-obsidian-950 shadow-goldGlow transition hover:brightness-105 disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            <Wand2 className={`h-5 w-5 ${isProcessing ? 'animate-spin' : ''}`} />
-            <span>
-              {isProcessing
-                ? copy.processingTitle
-                : result
-                ? copy.regenerateBtn
-                : copy.generateBtn}
+        <button
+          type="button"
+          disabled={isProcessing}
+          onClick={() => executeStudioRender()}
+          className="mt-6 inline-flex min-h-[54px] w-full items-center justify-center gap-2.5 rounded-2xl bg-gradient-to-r from-champagne-400 via-champagne-500 to-champagne-600 px-5 text-sm font-extrabold text-obsidian-950 shadow-goldGlow transition hover:brightness-105 disabled:cursor-not-allowed disabled:opacity-60 sm:text-base"
+        >
+          <Wand2 className={`h-5 w-5 ${isProcessing ? 'animate-spin' : ''}`} />
+          <span>{isProcessing ? copy.generatingBtn : copy.generateBtn}</span>
+        </button>
+
+        {isProcessing && (
+          <div className="mt-4 rounded-2xl border border-champagne-500/25 bg-obsidian-950/90 p-3.5">
+            <div className="flex items-center justify-between text-xs font-medium text-champagne-300">
+              <span>{progressText}</span>
+              <span>{progress.percent}%</span>
+            </div>
+            <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-obsidian-800">
+              <div
+                style={{ width: `${Math.max(6, Math.min(100, progress.percent))}%` }}
+                className="h-full rounded-full bg-gradient-to-r from-champagne-400 to-champagne-500 transition-all duration-300"
+              />
+            </div>
+          </div>
+        )}
+      </section>
+
+      {result && (
+        <section
+          ref={resultSectionRef}
+          className="mt-5 rounded-3xl hairline-gold bg-obsidian-900/90 p-4 shadow-studio sm:p-5"
+        >
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-heading text-sm font-bold text-ivory-100 sm:text-base">
+              {copy.resultSectionTitle}
+            </h2>
+            <span className="rounded-full border border-champagne-500/30 bg-champagne-500/10 px-3 py-1 text-[11px] font-medium text-champagne-300">
+              {result.engineUsed === 'gemini'
+                ? copy.badgeGemini
+                : result.usedFallbackMatting
+                  ? copy.badgeFallbackMatting
+                  : copy.badgeLocalIsolate}
             </span>
-          </button>
-        </div>
-      </div>
+          </div>
 
-      {toastMsg && (
-        <div className="fixed bottom-20 left-1/2 z-40 flex -translate-x-1/2 items-center gap-2 rounded-full border border-champagne-400/50 bg-obsidian-900/95 px-4 py-2 text-xs font-semibold text-champagne-300 shadow-studio backdrop-blur-md">
-          <Check className="h-4 w-4" />
-          <span>{toastMsg}</span>
-        </div>
+          {sourceDataUrl && (
+            <BeforeAfterSlider
+              beforeSrc={sourceDataUrl}
+              afterSrc={result.finalDataUrl}
+              aspectRatio={aspectRatio}
+              beforeLabel={copy.beforeLabel}
+              afterLabel={copy.afterLabel}
+              hintText={copy.sliderHint}
+            />
+          )}
+
+          <div className="mt-4 grid grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={handleDownload}
+              className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-champagne-400 to-champagne-500 px-4 text-xs font-bold text-obsidian-950 shadow-goldGlow transition hover:brightness-105 sm:text-sm"
+            >
+              <Download className="h-4 w-4" />
+              <span>{copy.downloadBtn}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleShare}
+              className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl border border-champagne-500/40 bg-obsidian-850 px-4 text-xs font-semibold text-champagne-300 transition hover:bg-obsidian-800 sm:text-sm"
+            >
+              <Share2 className="h-4 w-4" />
+              <span>{copy.shareBtn}</span>
+            </button>
+          </div>
+        </section>
       )}
 
       <TrojanDemoModal
@@ -755,6 +775,6 @@ export default function StudioWorkspace() {
         onSaveKey={handleSaveApiKey}
         lang={lang}
       />
-    </div>
+    </main>
   );
 }
