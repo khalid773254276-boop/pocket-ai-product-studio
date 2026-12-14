@@ -1,0 +1,18 @@
+{
+  "name": "استوديو المنتجات الإعلاني الذكي | Pocket AI Product Studio",
+  "short_name": "Pocket Studio",
+  "description": "حوّل صور المنتجات العادية إلى صور إعلانية بمستوى استوديو تصوير احترافي خلال ثوانٍ.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#08080A",
+  "theme_color": "#0D0D10",
+  "orientation": "portrait",
+  "icons": [
+    {
+      "src": "/icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
