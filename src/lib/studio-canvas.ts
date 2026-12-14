@@ -52,17 +52,12 @@ function getTrimmedBounds(canvas: HTMLCanvasElement): TrimBounds {
     }
   }
 
-  // Guardrail: if cutout is empty or less than 2% of canvas, return full bounds
-  if (
-    maxX <= minX ||
-    maxY <= minY ||
-    opaquePixels < w * h * 0.02
-  ) {
+  if (maxX <= minX || maxY <= minY || opaquePixels < w * h * 0.02) {
     return { x: 0, y: 0, w, h };
   }
 
-  const padX = Math.round((maxX - minX) * 0.025);
-  const padY = Math.round((maxY - minY) * 0.025);
+  const padX = Math.round((maxX - minX) * 0.02);
+  const padY = Math.round((maxY - minY) * 0.02);
   const fx = Math.max(0, minX - padX);
   const fy = Math.max(0, minY - padY);
   const fw = Math.min(w - fx, maxX - minX + 1 + padX * 2);
@@ -83,95 +78,225 @@ function createTrimmedCutout(source: HTMLCanvasElement): HTMLCanvasElement {
   return out;
 }
 
-type ProductGeometry = 'tall' | 'wide' | 'balanced';
-
-function detectProductGeometry(trimmed: HTMLCanvasElement): ProductGeometry {
-  const ratio = trimmed.width / Math.max(1, trimmed.height);
-  if (ratio < 0.78) return 'tall';
-  if (ratio > 1.28) return 'wide';
-  return 'balanced';
+interface RGB {
+  r: number;
+  g: number;
+  b: number;
 }
 
-function extractSmartMacroCanvas(
-  trimmedCutout: HTMLCanvasElement,
-  size: number
-): HTMLCanvasElement {
-  const out = document.createElement('canvas');
-  out.width = size;
-  out.height = size;
-  const ctx = out.getContext('2d');
-  if (!ctx) return out;
+interface ProductDNA {
+  dominantHex: string;
+  accentHex: string;
+  secondaryHex: string;
+  deepInkHex: string;
+  softSurfaceHex: string;
+  swatches: [string, string, string];
+}
 
-  const sw = trimmedCutout.width;
-  const sh = trimmedCutout.height;
-  const cropW = Math.max(16, Math.round(sw * 0.42));
-  const cropH = Math.max(16, Math.round(sh * 0.42));
+function rgbToHex(r: number, g: number, b: number): string {
+  const toHex = (n: number) =>
+    Math.max(0, Math.min(255, Math.round(n)))
+      .toString(16)
+      .padStart(2, '0')
+      .toUpperCase();
+  return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
+}
 
-  let bestSx = Math.max(0, Math.round((sw - cropW) * 0.5));
-  let bestSy = Math.max(0, Math.round((sh - cropH) * 0.45));
-  const srcCtx = trimmedCutout.getContext('2d');
+function mixRgb(a: RGB, b: RGB, t: number): RGB {
+  return {
+    r: a.r + (b.r - a.r) * t,
+    g: a.g + (b.g - a.g) * t,
+    b: a.b + (b.b - a.b) * t,
+  };
+}
 
-  if (srcCtx && sw > cropW && sh > cropH) {
-    const imgData = srcCtx.getImageData(0, 0, sw, sh).data;
-    let bestScore = -1;
+function getSaturation(r: number, g: number, b: number): number {
+  const max = Math.max(r, g, b) / 255;
+  const min = Math.min(r, g, b) / 255;
+  if (max === 0) return 0;
+  return (max - min) / max;
+}
 
-    for (let gy = 0; gy <= 3; gy++) {
-      for (let gx = 0; gx <= 3; gx++) {
-        const cx = Math.round(((sw - cropW) * gx) / 3);
-        const cy = Math.round(((sh - cropH) * gy) / 3);
-        let opaqueCount = 0;
-        let edgeEnergy = 0;
+function extractProductDNA(trimmed: HTMLCanvasElement): ProductDNA {
+  const ctx = trimmed.getContext('2d');
+  const fallback: ProductDNA = {
+    dominantHex: '#1E293B',
+    accentHex: '#D4AF37',
+    secondaryHex: '#64748B',
+    deepInkHex: '#0F172A',
+    softSurfaceHex: '#F3F4F6',
+    swatches: ['#1E293B', '#D4AF37', '#94A3B8'],
+  };
+  if (!ctx) return fallback;
 
-        for (let y = cy; y < cy + cropH - 2; y += 3) {
-          for (let x = cx; x < cx + cropW - 2; x += 3) {
-            const i = (y * sw + x) * 4;
-            if (imgData[i + 3] > 160) {
-              opaqueCount++;
-              const ir = (y * sw + (x + 2)) * 4;
-              const id = ((y + 2) * sw + x) * 4;
-              edgeEnergy +=
-                Math.abs(imgData[i] - imgData[ir]) +
-                Math.abs(imgData[i + 1] - imgData[id]);
-            }
-          }
-        }
+  const w = trimmed.width;
+  const h = trimmed.height;
+  const data = ctx.getImageData(0, 0, w, h).data;
 
-        const totalSampled = Math.max(1, (cropW / 3) * (cropH / 3));
-        const coverage = opaqueCount / totalSampled;
-        if (coverage > 0.35) {
-          const score = edgeEnergy * coverage;
-          if (score > bestScore) {
-            bestScore = score;
-            bestSx = cx;
-            bestSy = cy;
-          }
-        }
+  interface Bucket {
+    r: number;
+    g: number;
+    b: number;
+    count: number;
+    sat: number;
+  }
+
+  const buckets: Bucket[] = [];
+  const step = Math.max(1, Math.floor((w * h) / 6000));
+
+  for (let i = 0; i < w * h; i += step) {
+    const p = i * 4;
+    if (data[p + 3] < 180) continue;
+    const r = data[p];
+    const g = data[p + 1];
+    const b = data[p + 2];
+    const sat = getSaturation(r, g, b);
+
+    let merged = false;
+    for (let j = 0; j < buckets.length; j++) {
+      const bk = buckets[j];
+      const dr = r - bk.r;
+      const dg = g - bk.g;
+      const db = b - bk.b;
+      if (dr * dr + dg * dg + db * db < 42 * 42) {
+        const total = bk.count + 1;
+        bk.r = (bk.r * bk.count + r) / total;
+        bk.g = (bk.g * bk.count + g) / total;
+        bk.b = (bk.b * bk.count + b) / total;
+        bk.count = total;
+        bk.sat = Math.max(bk.sat, sat);
+        merged = true;
+        break;
       }
+    }
+    if (!merged && buckets.length < 24) {
+      buckets.push({ r, g, b, count: 1, sat });
     }
   }
 
-  ctx.fillStyle = '#141822';
-  ctx.fillRect(0, 0, size, size);
+  if (buckets.length === 0) return fallback;
 
-  ctx.save();
-  ctx.filter = 'contrast(1.12) saturate(1.1)';
-  ctx.drawImage(trimmedCutout, bestSx, bestSy, cropW, cropH, 0, 0, size, size);
-  ctx.restore();
+  buckets.sort((a, b) => b.count - a.count);
+  const dominant = buckets[0];
 
-  const grad = ctx.createRadialGradient(
-    size * 0.5,
-    size * 0.5,
-    size * 0.2,
-    size * 0.5,
-    size * 0.5,
-    size * 0.72
-  );
-  grad.addColorStop(0, 'rgba(0,0,0,0)');
-  grad.addColorStop(1, 'rgba(5,8,14,0.58)');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, size, size);
+  // Find highest vibrancy accent distinct from dominant
+  let bestAccent = buckets[0];
+  let bestAccentScore = -1;
+  for (let i = 0; i < buckets.length; i++) {
+    const bk = buckets[i];
+    const dist = Math.hypot(
+      bk.r - dominant.r,
+      bk.g - dominant.g,
+      bk.b - dominant.b
+    );
+    const score = bk.sat * 120 + Math.min(dist, 180) * 0.6 + Math.log2(bk.count + 1) * 6;
+    if (score > bestAccentScore && dist > 35) {
+      bestAccentScore = score;
+      bestAccent = bk;
+    }
+  }
 
-  return out;
+  const third =
+    buckets.find(
+      (bk) =>
+        Math.hypot(bk.r - dominant.r, bk.g - dominant.g, bk.b - dominant.b) > 30 &&
+        Math.hypot(bk.r - bestAccent.r, bk.g - bestAccent.g, bk.b - bestAccent.b) > 30
+    ) ?? buckets[Math.min(1, buckets.length - 1)];
+
+  const deepInk = mixRgb(dominant, { r: 10, g: 12, b: 18 }, 0.72);
+  const softSurface = mixRgb(dominant, { r: 246, g: 245, b: 242 }, 0.91);
+
+  const domHex = rgbToHex(dominant.r, dominant.g, dominant.b);
+  const accHex =
+    bestAccent.sat > 0.18
+      ? rgbToHex(bestAccent.r, bestAccent.g, bestAccent.b)
+      : '#D4AF37';
+  const secHex = rgbToHex(third.r, third.g, third.b);
+
+  return {
+    dominantHex: domHex,
+    accentHex: accHex,
+    secondaryHex: secHex,
+    deepInkHex: rgbToHex(deepInk.r, deepInk.g, deepInk.b),
+    softSurfaceHex: rgbToHex(softSurface.r, softSurface.g, softSurface.b),
+    swatches: [domHex, accHex, secHex],
+  };
+}
+
+interface ThemePalette {
+  bgPrimary: string;
+  bgSecondary: string;
+  inkPrimary: string;
+  inkMuted: string;
+  accent: string;
+  hairline: string;
+  isDark: boolean;
+}
+
+function resolveThemePalette(presetId: PresetId, dna: ProductDNA): ThemePalette {
+  switch (presetId) {
+    case 'swiss-alabaster':
+      return {
+        bgPrimary: '#F4F2ED',
+        bgSecondary: '#E8E4DC',
+        inkPrimary: '#14171F',
+        inkMuted: '#525866',
+        accent: dna.accentHex,
+        hairline: 'rgba(20, 23, 31, 0.14)',
+        isDark: false,
+      };
+    case 'obsidian-velvet':
+      return {
+        bgPrimary: '#0B0D13',
+        bgSecondary: '#141822',
+        inkPrimary: '#F8FAFC',
+        inkMuted: '#94A3B8',
+        accent: '#D4AF37',
+        hairline: 'rgba(212, 175, 55, 0.28)',
+        isDark: true,
+      };
+    case 'editorial-sand':
+      return {
+        bgPrimary: '#EAE3D9',
+        bgSecondary: '#DDD3C5',
+        inkPrimary: '#231F1D',
+        inkMuted: '#635952',
+        accent: '#B45309',
+        hairline: 'rgba(35, 31, 29, 0.15)',
+        isDark: false,
+      };
+    case 'cobalt-blueprint':
+      return {
+        bgPrimary: '#0F172A',
+        bgSecondary: '#1E293B',
+        inkPrimary: '#F8FAFC',
+        inkMuted: '#94A3B8',
+        accent: '#38BDF8',
+        hairline: 'rgba(56, 189, 248, 0.26)',
+        isDark: true,
+      };
+    case 'monochrome-noir':
+      return {
+        bgPrimary: '#141416',
+        bgSecondary: '#202024',
+        inkPrimary: '#FAFAFA',
+        inkMuted: '#A1A1AA',
+        accent: '#E4E4E7',
+        hairline: 'rgba(255, 255, 255, 0.14)',
+        isDark: true,
+      };
+    case 'product-dna':
+    default:
+      return {
+        bgPrimary: dna.softSurfaceHex,
+        bgSecondary: '#FFFFFF',
+        inkPrimary: dna.deepInkHex,
+        inkMuted: '#475569',
+        accent: dna.accentHex,
+        hairline: 'rgba(15, 23, 42, 0.14)',
+        isDark: false,
+      };
+  }
 }
 
 function drawRoundedRectPath(
@@ -192,278 +317,83 @@ function drawRoundedRectPath(
   ctx.closePath();
 }
 
-function drawSceneEnvironment(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  presetId: PresetId
-) {
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(x, y, w, h);
-  ctx.clip();
+function extractMacroTextureCanvas(
+  trimmedCutout: HTMLCanvasElement,
+  size: number
+): HTMLCanvasElement {
+  const out = document.createElement('canvas');
+  out.width = size;
+  out.height = size;
+  const ctx = out.getContext('2d');
+  if (!ctx) return out;
 
-  if (presetId === 'podium-daylight') {
-    const wallGrad = ctx.createLinearGradient(x, y, x + w, y + h);
-    wallGrad.addColorStop(0, '#d8dfe8');
-    wallGrad.addColorStop(0.55, '#bec7d2');
-    wallGrad.addColorStop(1, '#9ca7b5');
-    ctx.fillStyle = wallGrad;
-    ctx.fillRect(x, y, w, h);
+  const sw = trimmedCutout.width;
+  const sh = trimmedCutout.height;
+  const cropW = Math.max(16, Math.round(sw * 0.36));
+  const cropH = Math.max(16, Math.round(sh * 0.36));
 
-    ctx.save();
-    ctx.fillStyle = 'rgba(255,255,255,0.24)';
-    ctx.beginPath();
-    ctx.moveTo(x + w * 0.22, y);
-    ctx.lineTo(x + w * 0.64, y);
-    ctx.lineTo(x + w, y + h * 0.46);
-    ctx.lineTo(x + w * 0.58, y + h * 0.46);
-    ctx.closePath();
-    ctx.fill();
-    ctx.restore();
+  let bestSx = Math.max(0, Math.round((sw - cropW) * 0.5));
+  let bestSy = Math.max(0, Math.round((sh - cropH) * 0.45));
+  const srcCtx = trimmedCutout.getContext('2d');
 
-    const floorY = y + h * 0.74;
-    const floorGrad = ctx.createLinearGradient(x, floorY, x, y + h);
-    floorGrad.addColorStop(0, '#b3bcc7');
-    floorGrad.addColorStop(1, '#8f99a8');
-    ctx.fillStyle = floorGrad;
-    ctx.fillRect(x, floorY, w, y + h - floorY);
+  if (srcCtx && sw > cropW && sh > cropH) {
+    const imgData = srcCtx.getImageData(0, 0, sw, sh).data;
+    let bestScore = -1;
 
-    const pedW = w * 0.66;
-    const pedH = h * 0.15;
-    const pedX = x + (w - pedW) / 2;
-    const pedY = floorY - pedH * 0.35;
+    for (let gy = 0; gy <= 3; gy++) {
+      for (let gx = 0; gx <= 3; gx++) {
+        const cx = Math.round(((sw - cropW) * gx) / 3);
+        const cy = Math.round(((sh - cropH) * gy) / 3);
+        let opaqueCount = 0;
+        let edgeEnergy = 0;
 
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.2)';
-    ctx.fillRect(pedX + w * 0.02, pedY + pedH * 0.88, pedW, pedH * 0.24);
+        for (let y = cy; y < cy + cropH - 2; y += 3) {
+          for (let x = cx; x < cx + cropW - 2; x += 3) {
+            const i = (y * sw + x) * 4;
+            if (imgData[i + 3] > 180) {
+              opaqueCount++;
+              const ir = (y * sw + (x + 2)) * 4;
+              const id = ((y + 2) * sw + x) * 4;
+              edgeEnergy +=
+                Math.abs(imgData[i] - imgData[ir]) +
+                Math.abs(imgData[i + 1] - imgData[id]);
+            }
+          }
+        }
 
-    ctx.fillStyle = '#f8fafc';
-    drawRoundedRectPath(ctx, pedX, pedY, pedW, pedH * 0.28, 6);
-    ctx.fill();
-
-    const frontGrad = ctx.createLinearGradient(pedX, pedY, pedX + pedW, pedY + pedH);
-    frontGrad.addColorStop(0, '#f1f5f9');
-    frontGrad.addColorStop(1, '#cbd5e1');
-    ctx.fillStyle = frontGrad;
-    ctx.fillRect(pedX, pedY + pedH * 0.22, pedW, pedH * 0.78);
-  } else if (presetId === 'slate-gold-led') {
-    const bgGrad = ctx.createLinearGradient(x, y, x + w, y + h);
-    bgGrad.addColorStop(0, '#191c22');
-    bgGrad.addColorStop(0.55, '#0f1116');
-    bgGrad.addColorStop(1, '#08090c');
-    ctx.fillStyle = bgGrad;
-    ctx.fillRect(x, y, w, h);
-
-    ctx.save();
-    ctx.strokeStyle = 'rgba(245, 185, 66, 0.75)';
-    ctx.lineWidth = Math.max(3, w * 0.008);
-    ctx.shadowColor = '#f59e0b';
-    ctx.shadowBlur = 28;
-    ctx.beginPath();
-    ctx.moveTo(x + w * 0.05, y + h * 0.42);
-    ctx.lineTo(x + w * 0.42, y + h * 0.04);
-    ctx.stroke();
-    ctx.restore();
-
-    const slabY = y + h * 0.74;
-    const slabGrad = ctx.createLinearGradient(x, slabY, x + w, y + h);
-    slabGrad.addColorStop(0, '#272b33');
-    slabGrad.addColorStop(0.5, '#181b20');
-    slabGrad.addColorStop(1, '#0c0e12');
-    ctx.fillStyle = slabGrad;
-    ctx.fillRect(x, slabY, w, y + h - slabY);
-
-    ctx.save();
-    ctx.strokeStyle = '#fbbf24';
-    ctx.lineWidth = Math.max(2, h * 0.005);
-    ctx.shadowColor = '#f59e0b';
-    ctx.shadowBlur = 22;
-    ctx.beginPath();
-    ctx.moveTo(x + w * 0.08, slabY + h * 0.13);
-    ctx.lineTo(x + w * 0.92, slabY + h * 0.1);
-    ctx.stroke();
-    ctx.restore();
-  } else if (presetId === 'botanical-organic') {
-    const bgGrad = ctx.createLinearGradient(x, y, x + w, y + h);
-    bgGrad.addColorStop(0, '#29221a');
-    bgGrad.addColorStop(0.55, '#1b1712');
-    bgGrad.addColorStop(1, '#0f0d0a');
-    ctx.fillStyle = bgGrad;
-    ctx.fillRect(x, y, w, h);
-
-    const sunGrad = ctx.createRadialGradient(
-      x + w * 0.78,
-      y + h * 0.2,
-      w * 0.02,
-      x + w * 0.78,
-      y + h * 0.2,
-      w * 0.55
-    );
-    sunGrad.addColorStop(0, 'rgba(251, 191, 36, 0.28)');
-    sunGrad.addColorStop(1, 'rgba(251, 191, 36, 0)');
-    ctx.fillStyle = sunGrad;
-    ctx.fillRect(x, y, w, h);
-
-    ctx.save();
-    ctx.fillStyle = 'rgba(77, 124, 15, 0.35)';
-    for (let i = 0; i < 5; i++) {
-      ctx.beginPath();
-      ctx.ellipse(
-        x + w * (0.08 + i * 0.03),
-        y + h * (0.12 + (i % 2) * 0.07),
-        w * 0.09,
-        h * 0.024,
-        -0.4 + i * 0.2,
-        0,
-        Math.PI * 2
-      );
-      ctx.fill();
+        const totalSampled = Math.max(1, (cropW / 3) * (cropH / 3));
+        const coverage = opaqueCount / totalSampled;
+        if (coverage > 0.45) {
+          const score = edgeEnergy * coverage;
+          if (score > bestScore) {
+            bestScore = score;
+            bestSx = cx;
+            bestSy = cy;
+          }
+        }
+      }
     }
-    ctx.restore();
-
-    const floorY = y + h * 0.74;
-    const stoneGrad = ctx.createLinearGradient(x, floorY, x, y + h);
-    stoneGrad.addColorStop(0, '#3c3329');
-    stoneGrad.addColorStop(1, '#1c1712');
-    ctx.fillStyle = stoneGrad;
-    ctx.fillRect(x, floorY, w, y + h - floorY);
-  } else if (presetId === 'neon-reflection') {
-    const bgGrad = ctx.createRadialGradient(
-      x + w * 0.5,
-      y + h * 0.42,
-      w * 0.05,
-      x + w * 0.5,
-      y + h * 0.5,
-      w * 0.78
-    );
-    bgGrad.addColorStop(0, '#0f2942');
-    bgGrad.addColorStop(0.55, '#07111e');
-    bgGrad.addColorStop(1, '#03060c');
-    ctx.fillStyle = bgGrad;
-    ctx.fillRect(x, y, w, h);
-
-    const ringR = Math.min(w, h) * 0.29;
-    ctx.save();
-    ctx.strokeStyle = '#7dd3fc';
-    ctx.lineWidth = Math.max(4, w * 0.011);
-    ctx.shadowColor = '#0ea5e9';
-    ctx.shadowBlur = 36;
-    ctx.beginPath();
-    ctx.arc(x + w * 0.5, y + h * 0.46, ringR, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
-
-    const floorY = y + h * 0.74;
-    const floorGrad = ctx.createLinearGradient(x, floorY, x, y + h);
-    floorGrad.addColorStop(0, 'rgba(14, 165, 233, 0.22)');
-    floorGrad.addColorStop(0.25, '#060c16');
-    floorGrad.addColorStop(1, '#020408');
-    ctx.fillStyle = floorGrad;
-    ctx.fillRect(x, floorY, w, y + h - floorY);
-  } else if (presetId === 'water-splash') {
-    const bgGrad = ctx.createRadialGradient(
-      x + w * 0.5,
-      y + h * 0.4,
-      w * 0.06,
-      x + w * 0.5,
-      y + h * 0.5,
-      w * 0.8
-    );
-    bgGrad.addColorStop(0, '#103547');
-    bgGrad.addColorStop(0.55, '#07151f');
-    bgGrad.addColorStop(1, '#03070b');
-    ctx.fillStyle = bgGrad;
-    ctx.fillRect(x, y, w, h);
-
-    const floorY = y + h * 0.75;
-    ctx.fillStyle = '#091118';
-    ctx.fillRect(x, floorY, w, y + h - floorY);
-
-    ctx.save();
-    ctx.strokeStyle = 'rgba(186, 230, 253, 0.55)';
-    ctx.lineWidth = Math.max(2, w * 0.005);
-    ctx.beginPath();
-    ctx.arc(
-      x + w * 0.48,
-      y + h * 0.66,
-      w * 0.34,
-      Math.PI * 0.92,
-      Math.PI * 1.85
-    );
-    ctx.stroke();
-
-    for (let i = 0; i < 42; i++) {
-      const angle = Math.PI * 0.85 + (i / 42) * Math.PI * 1.25;
-      const dist = w * (0.24 + ((i * 37) % 18) * 0.011);
-      const dx = x + w * 0.5 + Math.cos(angle) * dist;
-      const dy = y + h * 0.62 + Math.sin(angle) * dist * 0.75;
-      const r = Math.max(1.5, ((i * 19) % 6) * (w / 420));
-      ctx.fillStyle =
-        i % 3 === 0 ? 'rgba(224,242,254,0.85)' : 'rgba(125,211,252,0.55)';
-      ctx.beginPath();
-      ctx.arc(dx, dy, r, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.restore();
-  } else if (presetId === 'urban-lifestyle') {
-    const skyGrad = ctx.createLinearGradient(x, y, x, y + h * 0.75);
-    skyGrad.addColorStop(0, '#1e293b');
-    skyGrad.addColorStop(0.5, '#7c3f1d');
-    skyGrad.addColorStop(1, '#f59e0b');
-    ctx.fillStyle = skyGrad;
-    ctx.fillRect(x, y, w, h);
-
-    for (let i = 0; i < 14; i++) {
-      const bx = x + w * (((i * 29) % 90) / 100 + 0.05);
-      const by = y + h * (((i * 17) % 55) / 100 + 0.08);
-      const br = w * (0.025 + (i % 4) * 0.015);
-      ctx.fillStyle = 'rgba(253, 224, 71, 0.14)';
-      ctx.beginPath();
-      ctx.arc(bx, by, br, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    const streetY = y + h * 0.72;
-    const streetGrad = ctx.createLinearGradient(x, streetY, x, y + h);
-    streetGrad.addColorStop(0, '#47362b');
-    streetGrad.addColorStop(0.4, '#1e242b');
-    streetGrad.addColorStop(1, '#0f1318');
-    ctx.fillStyle = streetGrad;
-    ctx.fillRect(x, streetY, w, y + h - streetY);
-  } else {
-    const bgGrad = ctx.createRadialGradient(
-      x + w * 0.5,
-      y + h * 0.42,
-      w * 0.06,
-      x + w * 0.5,
-      y + h * 0.5,
-      w * 0.82
-    );
-    bgGrad.addColorStop(0, '#2a2216');
-    bgGrad.addColorStop(0.55, '#12100e');
-    bgGrad.addColorStop(1, '#070709');
-    ctx.fillStyle = bgGrad;
-    ctx.fillRect(x, y, w, h);
-
-    const floorY = y + h * 0.74;
-    ctx.fillStyle = '#09090b';
-    ctx.fillRect(x, floorY, w, y + h - floorY);
   }
 
+  ctx.fillStyle = '#11141C';
+  ctx.fillRect(0, 0, size, size);
+
+  ctx.save();
+  ctx.filter = 'contrast(1.1) saturate(1.08)';
+  ctx.drawImage(trimmedCutout, bestSx, bestSy, cropW, cropH, 0, 0, size, size);
   ctx.restore();
+
+  return out;
 }
 
-function drawProductHeroSubject(
+function drawGroundedProduct(
   ctx: CanvasRenderingContext2D,
   trimmedCutout: HTMLCanvasElement,
-  geometry: ProductGeometry,
   centerX: number,
-  floorY: number,
+  centerY: number,
   maxW: number,
   maxH: number,
-  requestedTiltDeg: number
+  isDarkBg: boolean
 ) {
   const aspect = trimmedCutout.width / Math.max(1, trimmedCutout.height);
   let drawW = maxW;
@@ -473,84 +403,61 @@ function drawProductHeroSubject(
     drawW = drawH * aspect;
   }
 
-  const effectiveTilt =
-    geometry === 'tall'
-      ? 0
-      : geometry === 'balanced'
-        ? requestedTiltDeg * 0.35
-        : requestedTiltDeg;
+  const bottomY = centerY + drawH * 0.49;
 
+  // Soft studio ambient floor shadow (no hard dark oval)
   ctx.save();
-  const shadowGrad = ctx.createRadialGradient(
+  const wideShadow = ctx.createRadialGradient(
     centerX,
-    floorY,
+    bottomY,
     drawW * 0.04,
     centerX,
-    floorY,
-    drawW * 0.55
+    bottomY,
+    drawW * 0.56
   );
-  shadowGrad.addColorStop(0, 'rgba(0, 0, 0, 0.72)');
-  shadowGrad.addColorStop(0.55, 'rgba(0, 0, 0, 0.32)');
-  shadowGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-  ctx.fillStyle = shadowGrad;
+  wideShadow.addColorStop(0, isDarkBg ? 'rgba(0,0,0,0.75)' : 'rgba(15,23,42,0.26)');
+  wideShadow.addColorStop(0.5, isDarkBg ? 'rgba(0,0,0,0.35)' : 'rgba(15,23,42,0.10)');
+  wideShadow.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = wideShadow;
   ctx.beginPath();
-  ctx.ellipse(centerX, floorY, drawW * 0.52, drawH * 0.075, 0, 0, Math.PI * 2);
+  ctx.ellipse(centerX, bottomY, drawW * 0.54, drawH * 0.06, 0, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
 
+  // Crisp studio product subject with subtle directional drop shadow
   ctx.save();
-  ctx.globalAlpha = 0.16;
-  ctx.translate(centerX, floorY + drawH * 0.45);
-  ctx.scale(1, -0.4);
-  ctx.drawImage(trimmedCutout, -drawW / 2, -drawH / 2, drawW, drawH);
-  ctx.restore();
-
-  ctx.save();
-  ctx.translate(centerX, floorY - drawH * 0.47);
-  ctx.rotate((effectiveTilt * Math.PI) / 180);
-  ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
-  ctx.shadowBlur = 24;
-  ctx.shadowOffsetY = 12;
-  ctx.filter = 'contrast(1.06) saturate(1.08)';
-  ctx.drawImage(trimmedCutout, -drawW / 2, -drawH / 2, drawW, drawH);
+  ctx.shadowColor = isDarkBg ? 'rgba(0, 0, 0, 0.65)' : 'rgba(15, 23, 42, 0.22)';
+  ctx.shadowBlur = Math.round(drawW * 0.075);
+  ctx.shadowOffsetX = Math.round(drawW * 0.015);
+  ctx.shadowOffsetY = Math.round(drawH * 0.035);
+  ctx.filter = 'contrast(1.04) saturate(1.05)';
+  ctx.drawImage(
+    trimmedCutout,
+    centerX - drawW / 2,
+    centerY - drawH / 2,
+    drawW,
+    drawH
+  );
   ctx.restore();
 }
 
-function drawFeatureShieldBadge(
+function drawWatermarkTypography(
   ctx: CanvasRenderingContext2D,
-  cx: number,
-  cy: number,
   w: number,
   h: number,
   text: string,
-  lang: Language
+  color: string,
+  opacity: number
 ) {
   ctx.save();
-  drawRoundedRectPath(ctx, cx - w / 2, cy - h / 2, w, h, 22);
-  const grad = ctx.createLinearGradient(
-    cx - w / 2,
-    cy - h / 2,
-    cx + w / 2,
-    cy + h / 2
-  );
-  grad.addColorStop(0, 'rgba(14, 116, 144, 0.92)');
-  grad.addColorStop(1, 'rgba(3, 105, 161, 0.95)');
-  ctx.fillStyle = grad;
-  ctx.shadowColor = '#38bdf8';
-  ctx.shadowBlur = 22;
-  ctx.fill();
-
-  ctx.lineWidth = 2.5;
-  ctx.strokeStyle = '#7dd3fc';
-  ctx.stroke();
-
-  ctx.shadowBlur = 0;
-  ctx.fillStyle = '#ffffff';
+  ctx.globalAlpha = opacity;
+  ctx.fillStyle = color;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  const fontSize = Math.max(18, Math.round(w * 0.12));
-  ctx.font = `700 ${fontSize}px ${lang === 'ar' ? 'Cairo, sans-serif' : 'Plus Jakarta Sans, sans-serif'}`;
-  ctx.fillText(text, cx, cy, w * 0.88);
+  const size = Math.round(w * 0.22);
+  ctx.font = `900 ${size}px "Plus Jakarta Sans", "Cairo", sans-serif`;
+  ctx.fillText(text.toUpperCase(), w * 0.5, h * 0.26, w * 0.94);
+  ctx.fillText(text.toUpperCase(), w * 0.5, h * 0.68, w * 0.94);
   ctx.restore();
 }
 
@@ -566,9 +473,9 @@ async function applyBrandOverlay(
   const tagline = brand.tagline.trim();
   if (!name && !tagline && !brand.logoDataUrl) return;
 
-  const pad = Math.round(w * 0.036);
-  const pillH = Math.round(h * 0.062);
-  const pillW = Math.round(w * 0.44);
+  const pad = Math.round(w * 0.042);
+  const pillH = Math.round(h * 0.056);
+  const pillW = Math.round(w * 0.42);
 
   let bx = pad;
   let by = h - pillH - pad;
@@ -583,22 +490,22 @@ async function applyBrandOverlay(
   }
 
   ctx.save();
-  drawRoundedRectPath(ctx, bx, by, pillW, pillH, pillH / 2);
-  ctx.fillStyle = 'rgba(9, 11, 16, 0.84)';
+  drawRoundedRectPath(ctx, bx, by, pillW, pillH, 12);
+  ctx.fillStyle = 'rgba(11, 13, 19, 0.88)';
   ctx.fill();
   ctx.lineWidth = 1.5;
-  ctx.strokeStyle = 'rgba(212, 175, 55, 0.55)';
+  ctx.strokeStyle = 'rgba(212, 175, 55, 0.45)';
   ctx.stroke();
 
   let textStartX = bx + pillW / 2;
   if (brand.logoDataUrl) {
     try {
       const logoImg = await loadImageElement(brand.logoDataUrl);
-      const logoSize = Math.round(pillH * 0.72);
-      const lx = lang === 'ar' ? bx + pillW - logoSize - 12 : bx + 12;
+      const logoSize = Math.round(pillH * 0.68);
+      const lx = lang === 'ar' ? bx + pillW - logoSize - 10 : bx + 10;
       const ly = by + (pillH - logoSize) / 2;
       ctx.save();
-      drawRoundedRectPath(ctx, lx, ly, logoSize, logoSize, logoSize / 2);
+      drawRoundedRectPath(ctx, lx, ly, logoSize, logoSize, 8);
       ctx.clip();
       ctx.drawImage(logoImg, lx, ly, logoSize, logoSize);
       ctx.restore();
@@ -611,11 +518,11 @@ async function applyBrandOverlay(
     }
   }
 
-  ctx.fillStyle = '#f8fafc';
+  ctx.fillStyle = '#F8FAFC';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  const titleSize = Math.max(16, Math.round(pillH * 0.34));
-  ctx.font = `700 ${titleSize}px ${lang === 'ar' ? 'Cairo, sans-serif' : 'Plus Jakarta Sans, sans-serif'}`;
+  const titleSize = Math.max(15, Math.round(pillH * 0.34));
+  ctx.font = `700 ${titleSize}px ${lang === 'ar' ? 'Cairo, sans-serif' : '"Plus Jakarta Sans", sans-serif'}`;
   ctx.fillText(
     name || tagline,
     textStartX,
@@ -624,9 +531,9 @@ async function applyBrandOverlay(
   );
 
   if (name && tagline) {
-    ctx.fillStyle = '#f5d061';
-    const subSize = Math.max(12, Math.round(pillH * 0.24));
-    ctx.font = `500 ${subSize}px ${lang === 'ar' ? 'Cairo, sans-serif' : 'Plus Jakarta Sans, sans-serif'}`;
+    ctx.fillStyle = '#D4AF37';
+    const subSize = Math.max(11, Math.round(pillH * 0.24));
+    ctx.font = `500 ${subSize}px ${lang === 'ar' ? 'Cairo, sans-serif' : '"Plus Jakarta Sans", sans-serif'}`;
     ctx.fillText(tagline, textStartX, by + pillH * 0.72, pillW * 0.76);
   }
 
@@ -668,304 +575,476 @@ export async function renderStudioScene(params: {
   }
 
   const trimmedCutout = createTrimmedCutout(cutoutCanvas);
-  const geometry = detectProductGeometry(trimmedCutout);
+  const dna = extractProductDNA(trimmedCutout);
+  const theme = resolveThemePalette(presetId, dna);
+
   const resolvedTitle =
     productLabel.trim() ||
-    (lang === 'ar' ? 'منتج أصلي عالي الجودة' : 'Premium Original Product');
+    (lang === 'ar' ? 'إصدار استوديو مميز' : 'SIGNATURE EDITION');
   const resolvedBadge =
     badgeText.trim() ||
-    (lang === 'ar' ? 'جودة عالية وتشطيب متقن' : 'Premium Craft & Quality');
+    (lang === 'ar' ? 'تصميم عصري • خامة أصلية' : 'MODERN CRAFT • AUTHENTIC');
 
-  if (layout === 'bento') {
-    ctx.fillStyle = '#f8fafc';
+  const fontHeading =
+    lang === 'ar'
+      ? '"Cairo", sans-serif'
+      : '"Plus Jakarta Sans", sans-serif';
+  const fontMono = '"Plus Jakarta Sans", monospace';
+
+  if (layout === 'editorial-poster') {
+    // 1. Clean Swiss Architectural Poster
+    ctx.fillStyle = theme.bgPrimary;
     ctx.fillRect(0, 0, w, h);
 
-    const gap = Math.round(w * 0.008);
-    const topH = Math.round(h * 0.55);
-    const botH = h - topH - gap;
-    const topLeftW = Math.round(w * 0.52);
-    const topRightW = w - topLeftW - gap;
-
-    const p1Preset: PresetId =
-      presetId === 'custom' ? 'slate-gold-led' : presetId;
-    drawSceneEnvironment(ctx, 0, 0, topLeftW, topH, p1Preset);
-    drawProductHeroSubject(
-      ctx,
-      trimmedCutout,
-      geometry,
-      topLeftW * 0.5,
-      topH * 0.77,
-      topLeftW * 0.76,
-      topH * 0.66,
-      -10
-    );
-
-    const p2X = topLeftW + gap;
-    const p2Preset: PresetId =
-      p1Preset === 'podium-daylight' ? 'botanical-organic' : 'podium-daylight';
-    drawSceneEnvironment(ctx, p2X, 0, topRightW, topH, p2Preset);
-    drawProductHeroSubject(
-      ctx,
-      trimmedCutout,
-      geometry,
-      p2X + topRightW * 0.5,
-      topH * 0.76,
-      topRightW * 0.74,
-      topH * 0.64,
-      7
-    );
-
-    const botY = topH + gap;
-    const colW = Math.floor((w - gap * 2) / 3);
-
-    const macroCanvas = extractSmartMacroCanvas(
-      trimmedCutout,
-      Math.max(colW, botH)
-    );
-    ctx.drawImage(macroCanvas, 0, botY, colW, botH);
-    ctx.save();
-    ctx.fillStyle = 'rgba(9, 11, 16, 0.78)';
-    drawRoundedRectPath(ctx, 14, botY + botH - 46, colW - 28, 32, 16);
-    ctx.fill();
-    ctx.fillStyle = '#f5d061';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.font = `700 15px ${lang === 'ar' ? 'Cairo, sans-serif' : 'Plus Jakarta Sans, sans-serif'}`;
-    ctx.fillText(
-      lang === 'ar' ? 'تفاصيل الخامة عن قرب' : 'Macro Texture Detail',
-      colW / 2,
-      botY + botH - 30
-    );
-    ctx.restore();
-
-    const p4X = colW + gap;
-    drawSceneEnvironment(ctx, p4X, botY, colW, botH, 'neon-reflection');
-    drawProductHeroSubject(
-      ctx,
-      trimmedCutout,
-      geometry,
-      p4X + colW * 0.5,
-      botY + botH * 0.68,
-      colW * 0.7,
-      botH * 0.52,
-      -5
-    );
-    drawFeatureShieldBadge(
-      ctx,
-      p4X + colW * 0.5,
-      botY + botH * 0.84,
-      colW * 0.86,
-      44,
-      resolvedBadge,
-      lang
-    );
-
-    const p5X = (colW + gap) * 2;
-    const p5W = w - p5X;
-    drawSceneEnvironment(ctx, p5X, botY, p5W, botH, 'urban-lifestyle');
-    drawProductHeroSubject(
-      ctx,
-      trimmedCutout,
-      geometry,
-      p5X + p5W * 0.5,
-      botY + botH * 0.76,
-      p5W * 0.74,
-      botH * 0.62,
-      5
-    );
-  } else if (layout === 'split-editorial') {
-    const splitY = Math.round(h * 0.72);
-    drawSceneEnvironment(ctx, 0, 0, w, splitY, presetId);
-    drawProductHeroSubject(
-      ctx,
-      trimmedCutout,
-      geometry,
+    // Subtle radial ambient light behind product
+    const ambient = ctx.createRadialGradient(
       w * 0.5,
-      splitY * 0.78,
-      w * 0.72,
-      splitY * 0.68,
-      -6
+      h * 0.46,
+      w * 0.05,
+      w * 0.5,
+      h * 0.46,
+      w * 0.68
+    );
+    ambient.addColorStop(
+      0,
+      theme.isDark ? 'rgba(255,255,255,0.06)' : 'rgba(255,255,255,0.85)'
+    );
+    ambient.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = ambient;
+    ctx.fillRect(0, 0, w, h);
+
+    drawWatermarkTypography(
+      ctx,
+      w,
+      h,
+      productLabel.trim() || 'STUDIO',
+      theme.inkPrimary,
+      theme.isDark ? 0.045 : 0.04
     );
 
-    const bandH = h - splitY;
-    const bandGrad = ctx.createLinearGradient(0, splitY, w, h);
-    bandGrad.addColorStop(0, '#0f1219');
-    bandGrad.addColorStop(1, '#181c26');
-    ctx.fillStyle = bandGrad;
-    ctx.fillRect(0, splitY, w, bandH);
+    // Swiss outer frame & hairline rules
+    const margin = Math.round(w * 0.048);
+    ctx.strokeStyle = theme.hairline;
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(margin, margin, w - margin * 2, h - margin * 2);
 
-    ctx.strokeStyle = 'rgba(212, 175, 55, 0.45)';
-    ctx.lineWidth = 2;
+    const headerY = margin + Math.round(h * 0.055);
     ctx.beginPath();
-    ctx.moveTo(0, splitY);
-    ctx.lineTo(w, splitY);
+    ctx.moveTo(margin, headerY);
+    ctx.lineTo(w - margin, headerY);
     ctx.stroke();
 
-    const circleR = Math.round(bandH * 0.36);
-    const cx =
-      lang === 'ar'
-        ? w - circleR - Math.round(w * 0.06)
-        : circleR + Math.round(w * 0.06);
-    const cy = splitY + bandH * 0.5;
-    const macro = extractSmartMacroCanvas(trimmedCutout, circleR * 2);
+    // Header metadata
+    ctx.fillStyle = theme.inkMuted;
+    ctx.font = `700 ${Math.round(w * 0.02)}px ${fontMono}`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('ARCHIVE // 2026', margin + 22, margin + (headerY - margin) / 2);
+
+    ctx.fillStyle = theme.accent;
+    ctx.textAlign = 'right';
+    ctx.fillText('EDITION 01', w - margin - 22, margin + (headerY - margin) / 2);
+
+    // Center Hero Product
+    drawGroundedProduct(
+      ctx,
+      trimmedCutout,
+      w * 0.47,
+      h * 0.49,
+      w * 0.66,
+      h * 0.54,
+      theme.isDark
+    );
+
+    // Architectural Macro Texture Loupe (Top-Right) with clean pointer line
+    const loupeR = Math.round(w * 0.115);
+    const lx = w - margin - loupeR - Math.round(w * 0.04);
+    const ly = headerY + loupeR + Math.round(h * 0.045);
+    const macro = extractMacroTextureCanvas(trimmedCutout, loupeR * 2);
+
+    // Leader line pointing from loupe toward product texture
+    ctx.save();
+    ctx.strokeStyle = theme.accent;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(lx - loupeR * 0.72, ly + loupeR * 0.72);
+    ctx.lineTo(w * 0.56, h * 0.44);
+    ctx.stroke();
+
+    ctx.fillStyle = theme.accent;
+    ctx.beginPath();
+    ctx.arc(w * 0.56, h * 0.44, 5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
 
     ctx.save();
     ctx.beginPath();
-    ctx.arc(cx, cy, circleR, 0, Math.PI * 2);
+    ctx.arc(lx, ly, loupeR, 0, Math.PI * 2);
     ctx.clip();
-    ctx.drawImage(macro, cx - circleR, cy - circleR, circleR * 2, circleR * 2);
+    ctx.drawImage(macro, lx - loupeR, ly - loupeR, loupeR * 2, loupeR * 2);
     ctx.restore();
 
-    ctx.strokeStyle = '#f5d061';
+    ctx.strokeStyle = theme.accent;
     ctx.lineWidth = 3;
     ctx.beginPath();
-    ctx.arc(cx, cy, circleR, 0, Math.PI * 2);
+    ctx.arc(lx, ly, loupeR, 0, Math.PI * 2);
     ctx.stroke();
 
-    const textX =
-      lang === 'ar'
-        ? w - circleR * 2 - Math.round(w * 0.11)
-        : circleR * 2 + Math.round(w * 0.11);
-    const maxTextW = w - circleR * 2 - Math.round(w * 0.18);
-    ctx.textAlign = lang === 'ar' ? 'right' : 'left';
-    ctx.textBaseline = 'middle';
-
-    ctx.fillStyle = '#f8fafc';
-    ctx.font = `800 ${Math.round(w * 0.036)}px ${lang === 'ar' ? 'Cairo, sans-serif' : 'Plus Jakarta Sans, sans-serif'}`;
-    ctx.fillText(resolvedTitle, textX, splitY + bandH * 0.36, maxTextW);
-
-    ctx.fillStyle = '#f5d061';
-    ctx.font = `600 ${Math.round(w * 0.025)}px ${lang === 'ar' ? 'Cairo, sans-serif' : 'Plus Jakarta Sans, sans-serif'}`;
-    ctx.fillText(resolvedBadge, textX, splitY + bandH * 0.66, maxTextW);
-  } else if (layout === 'loupe') {
-    drawSceneEnvironment(ctx, 0, 0, w, h, presetId);
-    drawProductHeroSubject(
-      ctx,
-      trimmedCutout,
-      geometry,
-      w * 0.46,
-      h * 0.78,
-      w * 0.72,
-      h * 0.66,
-      -8
-    );
-
-    const loupeR = Math.round(w * 0.145);
-    const loupeCx = w - loupeR - Math.round(w * 0.055);
-    const loupeCy = loupeR + Math.round(h * 0.055);
-    const macroZoom = extractSmartMacroCanvas(trimmedCutout, loupeR * 2);
-
-    ctx.save();
+    // Footer Editorial Title Bar
+    const footerH = Math.round(h * 0.135);
+    const footerY = h - margin - footerH;
+    ctx.strokeStyle = theme.hairline;
+    ctx.lineWidth = 1.5;
     ctx.beginPath();
-    ctx.arc(loupeCx, loupeCy, loupeR, 0, Math.PI * 2);
-    ctx.closePath();
-    ctx.save();
-    ctx.clip();
-    ctx.drawImage(
-      macroZoom,
-      loupeCx - loupeR,
-      loupeCy - loupeR,
-      loupeR * 2,
-      loupeR * 2
-    );
-    ctx.restore();
+    ctx.moveTo(margin, footerY);
+    ctx.lineTo(w - margin, footerY);
+    ctx.stroke();
 
-    ctx.lineWidth = 5;
-    ctx.strokeStyle = '#7dd3fc';
-    ctx.shadowColor = '#38bdf8';
-    ctx.shadowBlur = 24;
+    ctx.fillStyle = theme.inkPrimary;
+    ctx.textAlign = lang === 'ar' ? 'right' : 'left';
+    const textX = lang === 'ar' ? w - margin - 26 : margin + 26;
+    ctx.font = `800 ${Math.round(w * 0.044)}px ${fontHeading}`;
+    ctx.fillText(
+      resolvedTitle,
+      textX,
+      footerY + footerH * 0.38,
+      w - margin * 2 - 52
+    );
+
+    ctx.fillStyle = theme.accent;
+    ctx.font = `700 ${Math.round(w * 0.025)}px ${fontHeading}`;
+    ctx.fillText(
+      resolvedBadge,
+      textX,
+      footerY + footerH * 0.73,
+      w - margin * 2 - 52
+    );
+  } else if (layout === 'bento-brand-board') {
+    // 2. Modern Agency Bento Brand Board (Zero repetitive product copies!)
+    ctx.fillStyle = theme.isDark ? '#080A0F' : '#E7E5E0';
+    ctx.fillRect(0, 0, w, h);
+
+    const pad = Math.round(w * 0.036);
+    const gap = Math.round(w * 0.022);
+    const innerW = w - pad * 2;
+    const innerH = h - pad * 2;
+    const leftW = Math.round(innerW * 0.61);
+    const rightW = innerW - leftW - gap;
+    const radius = 26;
+
+    // Card 1: Main Hero Stage (Left)
+    ctx.save();
+    drawRoundedRectPath(ctx, pad, pad, leftW, innerH, radius);
+    ctx.fillStyle = theme.bgPrimary;
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = theme.hairline;
     ctx.stroke();
     ctx.restore();
 
-    drawFeatureShieldBadge(
+    drawGroundedProduct(
       ctx,
-      loupeCx,
-      loupeCy + loupeR + Math.round(h * 0.075),
-      Math.round(w * 0.32),
-      Math.round(h * 0.068),
+      trimmedCutout,
+      pad + leftW * 0.5,
+      pad + innerH * 0.46,
+      leftW * 0.82,
+      innerH * 0.64,
+      theme.isDark
+    );
+
+    ctx.fillStyle = theme.inkPrimary;
+    ctx.textAlign = lang === 'ar' ? 'right' : 'left';
+    ctx.textBaseline = 'alphabetic';
+    const heroTextX = lang === 'ar' ? pad + leftW - 28 : pad + 28;
+    ctx.font = `800 ${Math.round(w * 0.038)}px ${fontHeading}`;
+    ctx.fillText(resolvedTitle, heroTextX, pad + innerH - 58, leftW - 56);
+
+    ctx.fillStyle = theme.inkMuted;
+    ctx.font = `600 ${Math.round(w * 0.022)}px ${fontHeading}`;
+    ctx.fillText(resolvedBadge, heroTextX, pad + innerH - 26, leftW - 56);
+
+    // Right Column: 3 distinct purposeful brand cards
+    const rx = pad + leftW + gap;
+    const c1H = Math.round(innerH * 0.36);
+    const c2H = Math.round(innerH * 0.32);
+    const c3H = innerH - c1H - c2H - gap * 2;
+
+    // Card 2 (Top-Right): Macro Weave / Material Detail
+    const macro = extractMacroTextureCanvas(trimmedCutout, Math.max(rightW, c1H));
+    ctx.save();
+    drawRoundedRectPath(ctx, rx, pad, rightW, c1H, radius);
+    ctx.clip();
+    ctx.drawImage(macro, rx, pad, rightW, c1H);
+
+    // Subtle dark gradient at bottom for crisp tag
+    const tagGrad = ctx.createLinearGradient(rx, pad + c1H * 0.55, rx, pad + c1H);
+    tagGrad.addColorStop(0, 'rgba(0,0,0,0)');
+    tagGrad.addColorStop(1, 'rgba(8,10,15,0.82)');
+    ctx.fillStyle = tagGrad;
+    ctx.fillRect(rx, pad, rightW, c1H);
+
+    ctx.fillStyle = '#F8FAFC';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `700 ${Math.round(w * 0.02)}px ${fontHeading}`;
+    ctx.fillText(
+      lang === 'ar' ? 'نسيج الخامة • 3.5X' : 'MATERIAL WEAVE • 3.5X',
+      rx + rightW / 2,
+      pad + c1H - 24
+    );
+    ctx.restore();
+
+    // Card 3 (Middle-Right): Extracted Product Color DNA Swatches
+    const c2Y = pad + c1H + gap;
+    ctx.save();
+    drawRoundedRectPath(ctx, rx, c2Y, rightW, c2H, radius);
+    ctx.fillStyle = theme.bgSecondary;
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = theme.hairline;
+    ctx.stroke();
+
+    ctx.fillStyle = theme.inkMuted;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `700 ${Math.round(w * 0.018)}px ${fontMono}`;
+    ctx.fillText('PRODUCT COLOR DNA', rx + rightW / 2, c2Y + c2H * 0.2);
+
+    const swatchR = Math.min(Math.round(rightW * 0.115), Math.round(c2H * 0.19));
+    dna.swatches.forEach((hex, idx) => {
+      const sx = rx + rightW * (0.24 + idx * 0.26);
+      const sy = c2Y + c2H * 0.54;
+      ctx.fillStyle = hex;
+      ctx.beginPath();
+      ctx.arc(sx, sy, swatchR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = theme.isDark ? 'rgba(255,255,255,0.2)' : 'rgba(0,0,0,0.12)';
+      ctx.stroke();
+
+      ctx.fillStyle = theme.inkPrimary;
+      ctx.font = `700 ${Math.round(w * 0.014)}px ${fontMono}`;
+      ctx.fillText(hex, sx, sy + swatchR + 18);
+    });
+    ctx.restore();
+
+    // Card 4 (Bottom-Right): High-Contrast Brand / Feature Card
+    const c3Y = c2Y + c2H + gap;
+    ctx.save();
+    drawRoundedRectPath(ctx, rx, c3Y, rightW, c3H, radius);
+    ctx.fillStyle = dna.deepInkHex;
+    ctx.fill();
+
+    ctx.fillStyle = dna.accentHex;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `800 ${Math.round(w * 0.025)}px ${fontHeading}`;
+    ctx.fillText(
+      lang === 'ar' ? 'جودة معتمدة' : 'VERIFIED SPEC',
+      rx + rightW / 2,
+      c3Y + c3H * 0.36,
+      rightW - 28
+    );
+
+    ctx.fillStyle = '#F8FAFC';
+    ctx.font = `600 ${Math.round(w * 0.019)}px ${fontHeading}`;
+    ctx.fillText(
       resolvedBadge,
-      lang
+      rx + rightW / 2,
+      c3Y + c3H * 0.66,
+      rightW - 28
     );
-  } else if (layout === 'triptych') {
-    ctx.fillStyle = '#0b0e14';
-    ctx.fillRect(0, 0, w, h);
+    ctx.restore();
+  } else if (layout === 'split-magazine') {
+    // 3. Asymmetric Editorial Magazine Split
+    const splitX = Math.round(w * 0.56);
+    ctx.fillStyle = theme.bgPrimary;
+    ctx.fillRect(0, 0, splitX, h);
 
-    const gap = Math.round(w * 0.012);
-    const topH = Math.round(h * 0.6);
-    const botH = h - topH - gap;
-    const halfW = Math.floor((w - gap) / 2);
+    ctx.fillStyle = dna.deepInkHex;
+    ctx.fillRect(splitX, 0, w - splitX, h);
 
-    drawSceneEnvironment(ctx, 0, 0, w, topH, presetId);
-    drawProductHeroSubject(
+    // Accent vertical bar along split seam
+    ctx.fillStyle = dna.accentHex;
+    ctx.fillRect(splitX - 3, 0, 6, h);
+
+    // Vertical oversized editorial typography on the dark panel
+    ctx.save();
+    ctx.translate(splitX + (w - splitX) * 0.72, h * 0.5);
+    ctx.rotate(-Math.PI / 2);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.07)';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `900 ${Math.round(w * 0.13)}px ${fontMono}`;
+    ctx.fillText('COLLECTION 26', 0, 0);
+    ctx.restore();
+
+    // Product bridges dynamically across the split seam
+    drawGroundedProduct(
       ctx,
       trimmedCutout,
-      geometry,
-      w * 0.5,
-      topH * 0.78,
-      w * 0.7,
-      topH * 0.68,
-      -6
-    );
-
-    const botY = topH + gap;
-    const macro = extractSmartMacroCanvas(trimmedCutout, Math.max(halfW, botH));
-    ctx.drawImage(macro, 0, botY, halfW, botH);
-
-    const rightX = halfW + gap;
-    const altPreset: PresetId =
-      presetId === 'slate-gold-led' ? 'podium-daylight' : 'slate-gold-led';
-    drawSceneEnvironment(ctx, rightX, botY, w - rightX, botH, altPreset);
-    drawProductHeroSubject(
-      ctx,
-      trimmedCutout,
-      geometry,
-      rightX + (w - rightX) * 0.5,
-      botY + botH * 0.76,
-      (w - rightX) * 0.72,
-      botH * 0.62,
-      6
-    );
-  } else if (layout === 'minimal-catalog') {
-    const pad = Math.round(w * 0.045);
-    ctx.fillStyle = '#0d1017';
-    ctx.fillRect(0, 0, w, h);
-
-    drawSceneEnvironment(
-      ctx,
-      pad,
-      pad,
-      w - pad * 2,
-      h - pad * 2,
-      presetId
-    );
-    drawProductHeroSubject(
-      ctx,
-      trimmedCutout,
-      geometry,
-      w * 0.5,
-      h * 0.74,
+      w * 0.48,
+      h * 0.48,
       w * 0.68,
-      h * 0.58,
-      0
+      h * 0.62,
+      theme.isDark
     );
+
+    // Editorial typography block at bottom-left
+    const pad = Math.round(w * 0.055);
+    ctx.fillStyle = theme.inkPrimary;
+    ctx.textAlign = lang === 'ar' ? 'right' : 'left';
+    ctx.textBaseline = 'alphabetic';
+    const tx = lang === 'ar' ? splitX - 28 : pad;
+    ctx.font = `800 ${Math.round(w * 0.044)}px ${fontHeading}`;
+    ctx.fillText(resolvedTitle, tx, h - pad - 44, splitX - pad - 24);
+
+    ctx.fillStyle = theme.inkMuted;
+    ctx.font = `600 ${Math.round(w * 0.024)}px ${fontHeading}`;
+    ctx.fillText(resolvedBadge, tx, h - pad - 10, splitX - pad - 24);
+  } else if (layout === 'obsidian-spotlight') {
+    // 4. Luxury Obsidian Spotlight (Pure Apple/Porsche restraint)
+    ctx.fillStyle = '#080A0F';
+    ctx.fillRect(0, 0, w, h);
+
+    // Soft overhead studio softbox cone
+    const cone = ctx.createRadialGradient(
+      w * 0.5,
+      h * 0.36,
+      w * 0.03,
+      w * 0.5,
+      h * 0.48,
+      w * 0.65
+    );
+    cone.addColorStop(0, 'rgba(255, 255, 255, 0.14)');
+    cone.addColorStop(0.55, 'rgba(255, 255, 255, 0.04)');
+    cone.addColorStop(1, 'rgba(8, 10, 15, 0)');
+    ctx.fillStyle = cone;
+    ctx.fillRect(0, 0, w, h);
+
+    // Subtle horizon floor hairline
+    const floorY = Math.round(h * 0.74);
+    const lineGrad = ctx.createLinearGradient(w * 0.1, floorY, w * 0.9, floorY);
+    lineGrad.addColorStop(0, 'rgba(212, 175, 55, 0)');
+    lineGrad.addColorStop(0.5, 'rgba(212, 175, 55, 0.42)');
+    lineGrad.addColorStop(1, 'rgba(212, 175, 55, 0)');
+    ctx.strokeStyle = lineGrad;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(w * 0.1, floorY);
+    ctx.lineTo(w * 0.9, floorY);
+    ctx.stroke();
+
+    drawGroundedProduct(
+      ctx,
+      trimmedCutout,
+      w * 0.5,
+      h * 0.47,
+      w * 0.66,
+      h * 0.54,
+      true
+    );
+
+    // Minimalist luxury typography at bottom
+    ctx.fillStyle = '#F8FAFC';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `800 ${Math.round(w * 0.042)}px ${fontHeading}`;
+    ctx.fillText(resolvedTitle, w * 0.5, h * 0.83, w * 0.84);
+
+    ctx.fillStyle = '#D4AF37';
+    ctx.font = `600 ${Math.round(w * 0.024)}px ${fontHeading}`;
+    ctx.fillText(resolvedBadge, w * 0.5, h * 0.89, w * 0.84);
+  } else if (layout === 'duotone-pop') {
+    // 5. High-Impact Commercial Drop Poster
+    ctx.fillStyle = dna.deepInkHex;
+    ctx.fillRect(0, 0, w, h);
+
+    const framePad = Math.round(w * 0.065);
+    drawWatermarkTypography(
+      ctx,
+      w,
+      h,
+      productLabel.trim() || 'DROP',
+      dna.accentHex,
+      0.16
+    );
+
+    // Crisp inner architectural card
+    ctx.save();
+    drawRoundedRectPath(
+      ctx,
+      framePad,
+      framePad * 1.4,
+      w - framePad * 2,
+      h - framePad * 3.1,
+      28
+    );
+    ctx.fillStyle = '#F7F6F2';
+    ctx.fill();
+    ctx.restore();
+
+    drawGroundedProduct(
+      ctx,
+      trimmedCutout,
+      w * 0.5,
+      h * 0.46,
+      w * 0.66,
+      h * 0.52,
+      false
+    );
+
+    // Bold bottom typography strip
+    ctx.fillStyle = dna.accentHex;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `800 ${Math.round(w * 0.042)}px ${fontHeading}`;
+    ctx.fillText(resolvedTitle, w * 0.5, h - framePad * 1.05, w * 0.84);
+
+    ctx.fillStyle = '#F8FAFC';
+    ctx.font = `600 ${Math.round(w * 0.023)}px ${fontHeading}`;
+    ctx.fillText(resolvedBadge, w * 0.5, h - framePad * 0.48, w * 0.84);
+  } else {
+    // 6. Clean E-Commerce Cyclorama Packshot
+    const sweep = ctx.createLinearGradient(0, 0, 0, h);
+    sweep.addColorStop(0, theme.bgSecondary);
+    sweep.addColorStop(0.7, theme.bgPrimary);
+    sweep.addColorStop(1, theme.bgSecondary);
+    ctx.fillStyle = sweep;
+    ctx.fillRect(0, 0, w, h);
+
+    drawGroundedProduct(
+      ctx,
+      trimmedCutout,
+      w * 0.5,
+      h * 0.47,
+      w * 0.72,
+      h * 0.62,
+      theme.isDark
+    );
+
+    // Subtle glassmorphic bottom badge
+    const pillW = Math.round(w * 0.64);
+    const pillH = Math.round(h * 0.056);
+    const px = (w - pillW) / 2;
+    const py = h - pillH - Math.round(h * 0.055);
 
     ctx.save();
-    ctx.strokeStyle = 'rgba(212, 175, 55, 0.45)';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(pad, pad, w - pad * 2, h - pad * 2);
+    drawRoundedRectPath(ctx, px, py, pillW, pillH, pillH / 2);
+    ctx.fillStyle = theme.isDark
+      ? 'rgba(255, 255, 255, 0.08)'
+      : 'rgba(15, 23, 42, 0.06)';
+    ctx.fill();
+    ctx.strokeStyle = theme.hairline;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.fillStyle = theme.inkPrimary;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `700 ${Math.round(w * 0.025)}px ${fontHeading}`;
+    ctx.fillText(resolvedBadge, w * 0.5, py + pillH / 2, pillW * 0.88);
     ctx.restore();
-  } else {
-    drawSceneEnvironment(ctx, 0, 0, w, h, presetId);
-    drawProductHeroSubject(
-      ctx,
-      trimmedCutout,
-      geometry,
-      w * 0.5,
-      h * 0.77,
-      w * 0.74,
-      h * 0.66,
-      presetId === 'water-splash' ? -8 : 0
-    );
   }
 
   await applyBrandOverlay(ctx, w, h, brand, lang);

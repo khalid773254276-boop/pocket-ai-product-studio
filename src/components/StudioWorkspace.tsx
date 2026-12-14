@@ -13,6 +13,7 @@ import {
   KeyRound,
   Layers,
   LayoutGrid,
+  Palette,
   RefreshCw,
   ScanSearch,
   Scissors,
@@ -76,9 +77,9 @@ export default function StudioWorkspace() {
   );
 
   const [productLabel, setProductLabel] = useState<string>('');
-  const [layout, setLayout] = useState<ShowcaseLayout>('bento');
+  const [layout, setLayout] = useState<ShowcaseLayout>('editorial-poster');
   const [aspectRatio, setAspectRatio] = useState<AspectRatioKey>('1:1');
-  const [presetId, setPresetId] = useState<PresetId>('podium-daylight');
+  const [presetId, setPresetId] = useState<PresetId>('product-dna');
   const [badgeText, setBadgeText] = useState<string>('');
   const [customPrompt, setCustomPrompt] = useState<string>('');
 
@@ -242,8 +243,8 @@ export default function StudioWorkspace() {
       setProgress({
         stage: 'isolating',
         percent: 12,
-        messageAr: 'جاري تهيئة الاستوديو ومعالجة المنتج...',
-        messageEn: 'Initializing studio pipeline...',
+        messageAr: 'جاري تحليل ألوان المنتج وتهيئة الاستوديو...',
+        messageEn: 'Analyzing product color DNA...',
       });
 
       try {
@@ -395,15 +396,15 @@ export default function StudioWorkspace() {
 
   const renderLayoutIcon = (id: ShowcaseLayout) => {
     switch (id) {
-      case 'bento':
-        return <LayoutGrid className="h-4 w-4 text-champagne-400" />;
-      case 'split-editorial':
-        return <Columns className="h-4 w-4 text-champagne-400" />;
-      case 'loupe':
+      case 'editorial-poster':
         return <ScanSearch className="h-4 w-4 text-champagne-400" />;
-      case 'triptych':
-        return <Layers className="h-4 w-4 text-champagne-400" />;
-      case 'minimal-catalog':
+      case 'bento-brand-board':
+        return <LayoutGrid className="h-4 w-4 text-champagne-400" />;
+      case 'split-magazine':
+        return <Columns className="h-4 w-4 text-champagne-400" />;
+      case 'duotone-pop':
+        return <Palette className="h-4 w-4 text-champagne-400" />;
+      case 'clean-packshot':
         return <Square className="h-4 w-4 text-champagne-400" />;
       default:
         return <Sparkles className="h-4 w-4 text-champagne-400" />;
@@ -770,23 +771,19 @@ export default function StudioWorkspace() {
             })}
           </div>
 
-          {(layout === 'bento' ||
-            layout === 'loupe' ||
-            layout === 'split-editorial') && (
-            <div className="mt-2.5">
-              <div className="relative flex items-center">
-                <ShieldCheck className="pointer-events-none absolute start-3 h-4 w-4 text-champagne-400" />
-                <input
-                  type="text"
-                  value={badgeText}
-                  disabled={isBusy}
-                  onChange={(e) => setBadgeText(e.target.value)}
-                  placeholder={copy.badgeInputPlaceholder}
-                  className="h-10 w-full rounded-xl border border-ivory-100/10 bg-obsidian-950 pe-3 ps-9 text-xs text-ivory-100 placeholder:text-ivory-400/50 focus:border-champagne-400 focus:outline-none"
-                />
-              </div>
+          <div className="mt-2.5">
+            <div className="relative flex items-center">
+              <ShieldCheck className="pointer-events-none absolute start-3 h-4 w-4 text-champagne-400" />
+              <input
+                type="text"
+                value={badgeText}
+                disabled={isBusy}
+                onChange={(e) => setBadgeText(e.target.value)}
+                placeholder={copy.badgeInputPlaceholder}
+                className="h-10 w-full rounded-xl border border-ivory-100/10 bg-obsidian-950 pe-3 ps-9 text-xs text-ivory-100 placeholder:text-ivory-400/50 focus:border-champagne-400 focus:outline-none"
+              />
             </div>
-          )}
+          </div>
         </div>
 
         <div className="mt-5">
@@ -839,7 +836,12 @@ export default function StudioWorkspace() {
                   key={preset.id}
                   type="button"
                   disabled={isBusy}
-                  onClick={() => setPresetId(preset.id)}
+                  onClick={() => {
+                    setPresetId(preset.id);
+                    if (preset.id === 'custom') {
+                      setEngineMode('gemini');
+                    }
+                  }}
                   className={`flex items-center justify-between gap-3 rounded-2xl border p-3 text-start transition ${
                     active
                       ? 'border-champagne-400 bg-gradient-to-r from-champagne-500/20 to-obsidian-800 shadow-goldGlow'
@@ -948,8 +950,8 @@ export default function StudioWorkspace() {
           <div className="mt-4 rounded-2xl border border-ivory-100/10 bg-obsidian-950/80 p-2.5">
             <p className="mb-2 text-[11px] font-semibold text-ivory-300">
               {lang === 'ar'
-                ? 'جرّب نمط عرض مختلف لنفس المنتج بضغطة واحدة:'
-                : 'Try another layout for this product in one tap:'}
+                ? 'بدّل بين أنماط التصميم العصري بضغطة واحدة:'
+                : 'Switch modern editorial layouts in one tap:'}
             </p>
             <div className="flex flex-wrap gap-1.5">
               {SHOWCASE_LAYOUTS.map((l) => (

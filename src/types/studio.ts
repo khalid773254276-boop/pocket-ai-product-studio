@@ -4,20 +4,20 @@ export type CutoutMode = 'auto' | 'no-cutout';
 export type AspectRatioKey = '1:1' | '9:16' | '4:5';
 
 export type ShowcaseLayout =
-  | 'bento'
-  | 'split-editorial'
-  | 'loupe'
-  | 'triptych'
-  | 'hero'
-  | 'minimal-catalog';
+  | 'editorial-poster'
+  | 'bento-brand-board'
+  | 'split-magazine'
+  | 'obsidian-spotlight'
+  | 'duotone-pop'
+  | 'clean-packshot';
 
 export type PresetId =
-  | 'podium-daylight'
-  | 'slate-gold-led'
-  | 'botanical-organic'
-  | 'neon-reflection'
-  | 'water-splash'
-  | 'urban-lifestyle'
+  | 'product-dna'
+  | 'swiss-alabaster'
+  | 'obsidian-velvet'
+  | 'editorial-sand'
+  | 'cobalt-blueprint'
+  | 'monochrome-noir'
   | 'custom';
 
 export interface StudioPreset {

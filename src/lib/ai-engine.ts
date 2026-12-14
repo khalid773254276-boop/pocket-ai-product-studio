@@ -128,7 +128,7 @@ function createSoftFramedFullProduct(img: HTMLImageElement): HTMLCanvasElement {
   const ctx = canvas.getContext('2d');
   if (!ctx) return canvas;
 
-  const r = Math.round(Math.min(w, h) * 0.08);
+  const r = Math.round(Math.min(w, h) * 0.06);
   ctx.beginPath();
   ctx.moveTo(r, 0);
   ctx.arcTo(w, 0, w, h, r);
@@ -168,7 +168,6 @@ function protectedBorderFloodMatting(img: HTMLImageElement): HTMLCanvasElement {
   let head = 0;
   let tail = 0;
 
-  // Protected center ellipse: flood-fill cannot erase inside core product zone
   const isBackgroundPixel = (idx: number): boolean => {
     const cx = idx % w;
     const cy = (idx - cx) / w;
@@ -254,14 +253,12 @@ function protectedBorderFloodMatting(img: HTMLImageElement): HTMLCanvasElement {
     }
   }
 
-  // Only pixels reached by outer flood-fill are removed; interior never punctured
   let fgPixels = 0;
   for (let i = 0; i < total; i++) {
     if (!bgMask[i]) fgPixels++;
   }
 
   const fgRatio = fgPixels / Math.max(1, total);
-  // Safety Guardrail: if cutout is too small (<6%) or barely removed (>96%), use clean rounded full card
   if (fgRatio < 0.06 || fgRatio > 0.96) {
     return createSoftFramedFullProduct(img);
   }
@@ -274,7 +271,6 @@ function protectedBorderFloodMatting(img: HTMLImageElement): HTMLCanvasElement {
         data[p + 3] = 0;
         continue;
       }
-      // 3x3 edge antialiasing
       let fgNeighbors = 0;
       let count = 0;
       for (let dy = -1; dy <= 1; dy++) {
@@ -319,7 +315,7 @@ async function isolateProductLocally(
     onProgress({
       stage: 'isolating',
       percent: 45,
-      messageAr: 'جاري تجهيز إطار المنتج الكامل داخل الاستوديو...',
+      messageAr: 'جاري تجهيز إطار المنتج الكامل...',
       messageEn: 'Preparing full product frame...',
     });
     return {
@@ -372,7 +368,6 @@ async function isolateProductLocally(
       if (!ctx) throw new Error('Cutout context failed.');
       ctx.drawImage(cutoutImg, 0, 0);
 
-      // Verify neural cutout actually preserved the product
       const ratio = getOpaquePixelRatio(canvas);
       if (ratio < 0.03) {
         throw new Error('Neural cutout area too small');
@@ -430,38 +425,32 @@ function buildGeminiScenePrompt(params: {
     (lang === 'ar' ? 'جودة أصلية عالية' : 'Premium Original Quality');
 
   const layoutInstructions =
-    layout === 'bento'
+    layout === 'bento-brand-board'
       ? [
-          'Create a modern 5-panel commercial e-commerce Bento collage poster separated by crisp thin white borders.',
-          'Panel 1 (Top-Left): Dramatic studio hero shot of the exact product in a matching high-impact setting.',
-          'Panel 2 (Top-Right): Architectural studio podium or natural daylight presentation of the exact product.',
-          'Panel 3 (Bottom-Left): Extreme macro close-up photography highlighting the product material texture, finish, or craftsmanship.',
-          'Panel 4 (Bottom-Center): Dynamic performance/benefit showcase shot with sleek modern visual cues.',
-          'Panel 5 (Bottom-Right): Authentic real-world lifestyle shot showing the exact product in natural use.',
+          'Create an Apple/Nike-caliber 4-panel commercial Bento Brand Board poster with crisp thin borders:',
+          'Panel 1 (Left 60%): Dramatic 3/4-angle studio hero shot of the exact product resting on a sculptural travertine/stone pedestal with volumetric rim lighting and grounded floor shadows.',
+          'Panel 2 (Top-Right): Extreme macro close-up photography showing the tactile material weave, stitching, or surface finish of the product.',
+          'Panel 3 (Middle-Right): Dynamic levitation/action shot of the exact product with subtle motion particles or water droplets.',
+          'Panel 4 (Bottom-Right): Authentic real-world lifestyle context shot showing the exact product in natural use.',
         ].join(' ')
-      : layout === 'split-editorial'
+      : layout === 'split-magazine'
         ? [
-            `Create a modern editorial split-layout commercial poster featuring the exact product in a ${sceneMood} setting on the main stage,`,
-            'paired with a sleek dark luxury lower specification bar containing a circular macro material zoom inset and clean commercial typography.',
+            `Create an editorial magazine split-poster in a ${sceneMood} aesthetic,`,
+            're-lighting the exact product in 3/4 commercial perspective with soft contact shadows and sleek editorial typography.',
           ].join(' ')
-        : layout === 'loupe'
+        : layout === 'editorial-poster'
           ? [
-              `Create a dramatic single-frame commercial advertisement poster in a ${sceneMood} environment.`,
-              'Include a clean circular zoomed-in macro detail loupe inset in the upper corner highlighting the material texture.',
-              `Include a sleek glowing modern shield badge reading "${resolvedBadge}".`,
+              `Create a Swiss/Behance luxury editorial poster featuring the exact product photographed in a ${sceneMood} studio setup,`,
+              `with a clean circular macro material loupe callout and minimalist badge reading "${resolvedBadge}".`,
             ].join(' ')
-          : layout === 'triptych'
-            ? [
-                `Create a modern 3-panel commercial triptych poster (one wide hero shot on top, two detail/angle cards below) in a ${sceneMood} aesthetic.`,
-              ].join(' ')
-            : [
-                `Place the exact uploaded product as the hero centerpiece in a high-end commercial ${sceneMood} studio scene.`,
-                'Add realistic floor contact shadows, surface reflections, and balanced commercial rim lighting. No text overlays.',
-              ].join(' ');
+          : [
+              `Place the exact uploaded product as the hero centerpiece in a high-end 3D commercial ${sceneMood} studio scene,`,
+              're-lighting the product realistically with volumetric softbox highlights, true contact shadows, and surface reflections.',
+            ].join(' ');
 
   return [
-    'You are an elite commercial e-commerce photographer and art director.',
-    'Keep the uploaded product 100% faithful in shape, colors, texture, logo/label, and proportions.',
+    'You are an award-winning commercial product photographer and creative director for Nike, Apple, and luxury e-commerce brands.',
+    'Preserve the uploaded product 100% faithfully in design, colors, textures, logos, and proportions, while rendering realistic 3D studio lighting, shadows, and reflections.',
     productContext,
     layoutInstructions,
     `Target aspect ratio: ${aspectRatio} (${spec.width}x${spec.height}).`,
@@ -507,8 +496,8 @@ async function generateWithGeminiByok(params: {
   onProgress({
     stage: 'generating_scene',
     percent: 48,
-    messageAr: 'جاري إخراج التصميم الإعلاني الاحترافي عبر Gemini AI...',
-    messageEn: 'Generating studio scene with Gemini AI...',
+    messageAr: 'جاري إخراج المشهد الثلاثي الأبعاد عبر Gemini AI...',
+    messageEn: 'Generating 3D studio scene with Gemini AI...',
   });
 
   const { mimeType, base64Data } = parseDataUrl(sourceDataUrl);
@@ -699,8 +688,8 @@ export async function runHybridStudioPipeline(
   onProgress({
     stage: 'generating_scene',
     percent: 76,
-    messageAr: 'جاري بناء اللوحات الإعلانية والإضاءة الاحترافية...',
-    messageEn: 'Building commercial layout and lighting...',
+    messageAr: 'جاري بناء البوستر التحريري وتنسيق ألوان المنتج...',
+    messageEn: 'Crafting editorial layout and product color DNA...',
   });
 
   const scene = await renderStudioScene({
@@ -718,8 +707,8 @@ export async function runHybridStudioPipeline(
   onProgress({
     stage: 'done',
     percent: 100,
-    messageAr: 'تم إخراج التصميم الإعلاني بنجاح',
-    messageEn: 'Studio render complete',
+    messageAr: 'تم إخراج البوستر الإعلاني بنجاح',
+    messageEn: 'Editorial poster complete',
   });
 
   return {
