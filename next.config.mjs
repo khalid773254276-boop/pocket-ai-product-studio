@@ -1,7 +1,6 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   output: 'export',
-  trailingSlash: true,
   images: {
     unoptimized: true,
   },
@@ -14,6 +13,29 @@ const nextConfig = {
         crypto: false,
       };
     }
+
+    if (config.optimization && Array.isArray(config.optimization.minimizer)) {
+      const mjsExcludePattern = /(ort[.-].*\.mjs|static\/media\/.*\.mjs)$/;
+
+      for (const plugin of config.optimization.minimizer) {
+        const isTerser =
+          plugin?.constructor?.name === 'TerserPlugin' ||
+          plugin?.options?.terserOptions !== undefined;
+
+        if (isTerser && plugin.options) {
+          const currentExclude = plugin.options.exclude;
+
+          if (!currentExclude) {
+            plugin.options.exclude = mjsExcludePattern;
+          } else if (Array.isArray(currentExclude)) {
+            plugin.options.exclude = [...currentExclude, mjsExcludePattern];
+          } else {
+            plugin.options.exclude = [currentExclude, mjsExcludePattern];
+          }
+        }
+      }
+    }
+
     return config;
   },
 };
