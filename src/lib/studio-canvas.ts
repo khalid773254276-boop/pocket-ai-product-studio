@@ -13,39 +13,68 @@ interface BoundingBox {
   height: number;
 }
 
-export async function loadImageElement(src: string): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    if (!src.startsWith('data:') && !src.startsWith('blob:')) {
-      img.crossOrigin = 'anonymous';
-    }
-    img.onload = () => resolve(img);
-    img.onerror = async () => {
-      try {
-        const res = await fetch(src);
-        const blob = await res.blob();
-        const bitmap = await createImageBitmap(blob);
-        const canvas = document.createElement('canvas');
-        canvas.width = bitmap.width;
-        canvas.height = bitmap.height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          reject(new Error('Failed to decode image source.'));
-          return;
-        }
-        ctx.drawImage(bitmap, 0, 0);
-        bitmap.close();
-        const fallbackImg = new Image();
-        fallbackImg.onload = () => resolve(fallbackImg);
-        fallbackImg.onerror = () =>
-          reject(new Error('صيغة الصورة غير مدعومة (جرّب JPG أو PNG أو لقطة شاشة).'));
-        fallbackImg.src = canvas.toDataURL('image/png');
-      } catch {
-        reject(new Error('صيغة الصورة غير مدعومة (جرّب JPG أو PNG أو لقطة شاشة).'));
+async function decodeBlobViaCanvas(blob: Blob): Promise<HTMLImageElement> {
+  if (typeof createImageBitmap === 'function') {
+    const bitmap = await createImageBitmap(blob);
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        throw new Error('Failed to get 2D context for bitmap.');
       }
-    };
-    img.src = src;
-  });
+      ctx.drawImage(bitmap, 0, 0);
+      const pngDataUrl = canvas.toDataURL('image/png');
+      return await new Promise<HTMLImageElement>((resolve, reject) => {
+        const outImg = new Image();
+        outImg.onload = () => resolve(outImg);
+        outImg.onerror = () => reject(new Error('Failed to load converted PNG.'));
+        outImg.src = pngDataUrl;
+      });
+    } finally {
+      bitmap.close();
+    }
+  }
+
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    return await new Promise<HTMLImageElement>((resolve, reject) => {
+      const outImg = new Image();
+      outImg.onload = () => resolve(outImg);
+      outImg.onerror = () => reject(new Error('Failed to load object URL image.'));
+      outImg.src = objectUrl;
+    });
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+export async function loadImageElement(src: string): Promise<HTMLImageElement> {
+  try {
+    return await new Promise<HTMLImageElement>((resolve, reject) => {
+      const img = new Image();
+      if (!src.startsWith('data:') && !src.startsWith('blob:')) {
+        img.crossOrigin = 'anonymous';
+      }
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error('Primary image decode failed.'));
+      img.src = src;
+    });
+  } catch {
+    try {
+      const res = await fetch(src);
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const blob = await res.blob();
+      return await decodeBlobViaCanvas(blob);
+    } catch {
+      throw new Error(
+        'صيغة الصورة غير مدعومة في المتصفح (جرّب صورة JPG أو PNG أو لقطة شاشة).'
+      );
+    }
+  }
 }
 
 function getOpaqueBoundingBox(
